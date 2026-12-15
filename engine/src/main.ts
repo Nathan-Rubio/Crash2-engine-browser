@@ -3,6 +3,7 @@ import { decompileLevel, type Decompiled, type GoolSource } from "./gool/decompi
 import { LEVEL_NAMES } from "./levels.ts";
 import { readExe, type ExeTables } from "./exe.ts";
 import { CardDriver } from "./memcard.ts";
+import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
 import { entryCount, entryTable, findEntry, goolMap, headerWord3, levelEid, levelId, spawns } from "./nsd.ts";
 import { entryName, loadNsf, NULL_EID, TYPES, type Nsf } from "./nsf.ts";
 import { downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
@@ -98,6 +99,54 @@ function levelHeader(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
   return [info, heading, list, gool];
 }
 
+/**
+ * The level's entities for the Entries tab, zone by zone: the property lists the game spawns objects from
+ * (entity_spawn 80019098). Position = the first path point in world units (x.8 >> 8), as entity_path_eval (8001F054).
+ */
+function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
+  const map = goolMap(nsd);
+  const table = document.createElement("table");
+  const add = (tag: "th" | "td", cells: string[]) => {
+    const row = table.insertRow();
+    for (const text of cells) {
+      const cell = document.createElement(tag);
+      cell.textContent = text;
+      row.append(cell);
+    }
+  };
+  add("th", ["Zone", "Item", "Name", "Type", "Sub", "ID", "Position", "Path", "Args", "Other properties"]);
+  let count = 0, cameras = 0;
+  const zones = [...nsf.entries.values()].filter((e) => e.type === 7).sort((a, b) => entryName(a.eid).localeCompare(entryName(b.eid)));
+  for (const e of zones) {
+    const z = zoneItems(e.items[0]);
+    const origin = zoneOrigin(e.items[1]);
+    cameras += z.cameraItems / 3;
+    for (let k = z.headerItems + z.cameraItems; k < e.items.length; k++) {
+      const item = e.items[k];
+      const list = propertyList(item);
+      const type = propertyInt(item, list, PROP.type) ?? -1;
+      const gool = map[type];
+      const pos = pathPoint(item, list, origin);
+      const path = findProperty(list, PROP.path);
+      const args = findProperty(list, PROP.args);
+      const known = new Set<number>(Object.values(PROP));
+      add("td", [
+        entryName(e.eid), String(k), entityName(item, list),
+        `${hex(type)} ${gool === undefined || gool === NULL_EID ? "-" : entryName(gool)}`,
+        String(propertyInt(item, list, PROP.subtype)), String(propertyInt(item, list, PROP.id)),
+        pos ? pos.map((v) => String(v >> 8)).join(", ") : "-",
+        path ? `${path.counts[0]} point${path.counts[0] === 1 ? "" : "s"}` : "-",
+        args ? rowValues(item, args).map((v) => hex(v)).join(" ") : "",
+        list.props.filter((p) => !known.has(p.id)).map((p) => `${hex(p.id)}=${rowValues(item, p).slice(0, 6).map((v) => hex(v)).join(" ")}`).join("; "),
+      ]);
+      count++;
+    }
+  }
+  const heading = document.createElement("h2");
+  heading.textContent = `Entities (${count} in ${zones.length} zones; ${cameras} camera paths not listed)`;
+  return [heading, table];
+}
+
 /** Builds the 3D view of a level and returns a line about it for the status bar. */
 function showWorld(id: number, nsf: Nsf, nsd: Uint8Array, carried: Int32Array | null): string {
   if (!viewer) {
@@ -179,6 +228,7 @@ async function showLevel(level: LevelFiles, note = "", carried: Int32Array | nul
       addRow("td", [TYPES[type] ?? String(type), String(names.length), names.sort().join(" ")]);
     }
     detail.append(table);
+    detail.append(...entityTable(nsd, nsf));
 
     const heading = document.createElement("h2");
     heading.textContent = "Texture pages (raw 4-bit view, no palette)";

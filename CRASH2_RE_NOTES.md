@@ -20,7 +20,9 @@ the 3D view, GOOL scripts, game page and the other Node tests are still Crash 1 
 Game loop mapped (section "Game loop"): about 40 functions and 35 globals named in the Ghidra project.
 GOOL format worked out (section "GOOL format"; `engine/src/goolformat.ts`, checked on every GOOL entry by
 `engine/test/goolformat.ts`): Crash 1's bytecode with the opcodes renumbered, plus native R3000 code blocks.
-Next: entity property lists, world geometry, then a Crash 2 GOOL disassembler and interpreter.
+Entity property lists worked out (section "Entities and property lists"; `engine/src/entity.ts`, checked on every
+zone by `engine/test/entities.ts`; the developer page's Entries tab lists each level's entities).
+Next: world geometry, then a Crash 2 GOOL disassembler and interpreter, camera paths.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -158,8 +160,8 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
   See the section "GOOL format" for the opcodes. `tools/ghidra_scripts/FixGoolDispatch.java` adds the 0x4F jump
   references and a switch override, so the interpreter decompiles as one function (applied to the project on
   2026-12-13; opcode 0x2F points at the fetch itself, so the fetch label shows as `gool_op_2F`).
-- Entity properties: `entity_property_find` (80031AE8) and `entity_property_get_int` (800321D4: reads u8/u16/s8/s16/u32
-  by the property's type byte & 0x1F = 1/2/0x11/0x12/other). Used e.g. on camera paths (property 0x29 in
+- Entity properties: `entity_property_find` (80031AE8) and `entity_property_get_int` (800321D4), see
+  "Entities and property lists". Used e.g. on camera paths (property 0x29 in
   camera_setup_matrices).
 
 **Camera:** `camera_update` (80026CA0) switches on `g_cameraMode` (800608F0): 0 (8002271C), 2 (80022878),
@@ -262,6 +264,53 @@ R3000 integer interpreter working on the object and the GOOL stack, or a per-blo
 
 Opcode use over the disc (GOOL words only): every opcode 0x00-0x4E occurs except 0x28 and 0x2F. Most used: 11 MOV
 18,825, 34 branch-if-zero 6,365, 00 ADD 6,126, 16 PUSH 6,119, 32 branch 5,347.
+
+## Entities and property lists (checked 2026-12-14 in Ghidra and on all 1843 zones, `engine/test/entities.ts`)
+
+Crash 2 entities and camera paths are **property lists** (Crash 1's fixed-layout entity records are gone).
+Reader: `engine/src/entity.ts`.
+
+**Zone items** (ZDAT): zone header (item 0) words `+0x184` = header items (always 2: item 0 and item 1),
+`+0x188` = camera items, `+0x18C` = entities; the three add up to the item count in every zone. `entity_spawn`
+(80019098) takes entity n from item `[0x184] + [0x188] + n`. Item 1 starts with the zone origin (3 words, world
+units; then 3 words that look like the zone size). Zone header `+0x190` = neighbour count, `+0x194` neighbour zone
+references, `+0x1B4` per-neighbour flags (seen in FUN_80028C48, not checked further).
+Camera items come in triples (1990 camera paths = 5970 items): a path list (has 0x29 and 0x4B), a second list
+(has 0x131), and a small list (0x173/0x174, sometimes 0x16E, 0x185, 0x186, 0x1B5-0x1B8).
+
+**Property list layout** (entity_property_find 80031AE8): `+0` u32 item length, `+4` 0 on disc (in RAM the owning
+zone entry: entity_path_eval reads the zone through it), `+8` 0 on disc (in RAM the next list to search when an ID
+is missing), `+0xC` u32 property count, `+0x10` 8-byte headers sorted by ID (binary search): u16 ID, u16 offset
+(from +0xC), u8 type, u8 element size, u16 rows.
+- Type bits 0-4 = element kind: 1 u8, 2 u16, 3/4/5 32-bit, 6 three s16, 7 three s32, 0x11 s8, 0x12 s16, 0x13 s32
+  (entity_property_get_int 800321D4 reads u8/u16/s8/s16 by kind, anything else as a word).
+- Type 0x20: each row has an s16 key; lookups by progress (x.8) pick the row by key and interpolate between it and
+  the next (all kinds above). Type 0x40: each row has its own element count. Type 0x80: last property of the list.
+- Data at +0xC + offset: u16 element count (with 0x40: u16 counts[rows]), then s16 keys[rows] (with 0x20), then,
+  4-byte aligned, the rows one after another. Lookup mode 2 (used for entity fields) takes row = the given index.
+- `entity_property_count` (800322C0): the element count of a property's row (path length).
+
+**Entity properties** (read by entity_spawn and entity_path_eval):
+| ID | Kind | Meaning |
+|---|---|---|
+| 0x2C | u8 string | name, e.g. `obj_willy`, `obj_box_tnt#115_264` (every entity) |
+| 0x4B | 3 x s16 | path points, zone-relative: world (x.8) = ((point << 2) + zone origin) << 8; obj+0xF8 = point count << 8 |
+| 0x9F | s32 | entity ID: index into `g_entityFlags` (flag 0x1 or 0x2 set = not spawned; spawning sets 0x1); obj var 30 (+0xB8) = ID << 8 |
+| 0xA4 | words | spawn arguments, passed to gool_object_init as argc/argv (3810 entities) |
+| 0xA9 | s32 | object type = GOOL map slot; type 0 (or IDs 1-4) spawns into the player object |
+| 0xAA | s32 | subtype (initial state from item3[0x50 + subtype]) |
+
+Type 0x22 (boxes) are linked into stacks by entity_spawn: a box whose first path point is 100 above the previous
+box's (x, y, z each within 9) is linked to it. Other entity properties, read by GOOL through opcodes 28/29 (not identified yet): 0x32 (249
+entities), 0x118 (30), 0x277 (282), 0x287 (143, s16 array), 0x288 (179), 0x28B (36), 0xF2 (58), 0x28C, 0x298,
+0x2A0, 0x2A2. Camera property IDs used by the camera code (camera_set_path 800200A8 and others): 0x29, 0xC9, 0x103,
+0x109, 0x119, 0x130, 0x160, 0x173, 0x176, 0x183, 0x185, 0x186, 0x198, 0x1A8, 0x1AA, 0x1B6, 0x1E2, 0x1E4, 0x1F9,
+0x1FA, 0x252 (meanings not looked at yet).
+
+**Checked on the disc:** 7403 entities, every list parses (length word, sorted IDs, last-property bit, no data
+overlaps), every entity has a type that is a GOOL map slot holding a GOOL entry. Entity IDs are unique per level,
+except two IDs in level 25 that appear in two zones each. In the browser, level 11's `obj_willy` lands on spawn
+record 0 (x 69600, y 4612, z 180599 vs the spawn's 69600, 4612.4, 180600).
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 
