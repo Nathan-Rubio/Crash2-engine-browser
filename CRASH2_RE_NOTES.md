@@ -6,7 +6,7 @@ date checked. Mark anything not yet checked against the executable or the real g
 The Crash 1 notes (`C:\Users\INTEL\Downloads\Crash\CRASH_RE_NOTES.md`) describe the same family of engine in detail.
 Use them as a map of what to look for, but don't trust a Crash 1 address, offset or constant here until it is checked.
 
-## Status (2026-12-13)
+## Status (2026-12-15)
 
 Milestone 1 done: disc extracted, executable facts recorded, Ghidra project made and analysed, GhidraMCP connected to
 `SCUS_941.54` (checked with `get_program_info`: MD5 `843f68e631f5350df87b513eac19baee`, 872 functions).
@@ -24,7 +24,10 @@ Entity property lists worked out (section "Entities and property lists"; `engine
 zone by `engine/test/entities.ts`; the developer page's Entries tab lists each level's entities).
 GOOL disassembler written (section "GOOL disassembler"; `engine/src/gool/disasm.ts`, listings by
 `engine/test/gooldis.ts`, the developer page's Scripts tab).
-Next: the GOOL interpreter (with an R3000 interpreter for native blocks), then world geometry, camera paths.
+GOOL runtime written (section "GOOL runtime"; `engine/src/gool/runtime.ts` and `r3000.ts`, run on every level by
+`engine/test/gool.ts`: 0 script faults). The world-dependent parts (physics, collision, sound, input, camera) are
+still stubs.
+Next: world geometry, then zones and camera paths, then the stubbed object parts (physics, collision, input).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -309,6 +312,67 @@ and the unnamed game commands, vector sub-op 7, collision sub-op 6.
 
 Entity properties read by GOOL (from the listings): 0x32 (into var 54, 219 reads), 0x277, 0x288, 0x298, 0x2A0,
 0x28B, 0x28C, 0x118.
+
+## GOOL runtime (checked 2026-12-15 on all 38 levels, `engine/test/gool.ts`)
+
+`engine/src/gool/runtime.ts` runs Crash 2's objects with the game's own memory layout, and `engine/src/gool/r3000.ts`
+runs the native MIPS blocks (opcode 0x49). `node test/gool.ts ../extracted` spawns the player, then every zone's
+entities zone by zone, runs 30 frames per zone (`FRAMES=n` to change), and removes the zone's objects again. Result:
+all 38 levels, 7,336 entity objects spawned (67 refused, as the game would: one per level is the player's entity a second time (-0xE, g_player is set); 24 in levels 15 and 24 are -0x1B from `gool_object_init`, the subtype's initial state being 0xFF), 3.8 million GOOL and
+9.2 million native instructions, **0 script faults**,
+and every object's stack and frame pointers stay inside its stack area after every frame.
+
+**Memory.** The program image (file offset 0x800, 0x4F800 bytes) is copied to 0x80010000, so every table and global
+the scripts reach is at its real address. The NSD level header goes in a heap block (heap from 0x80200000, above the
+game's 2 MB) and its address in `8006759C`. The scratchpad 1F800000-1F8003FF is mapped (`engine/src/ram.ts`).
+Handler locals (event result buffers, argument copies) go on a C stack below 0x801FF000.
+
+**Entry references.** A reference word holds an EID (bit 0 set) until it is resolved; then it points to the entry's
+8-byte NSD record {location, EID}, whose first word is the entry's address once its page is resident (bit 0 clear) or
+a page reference (bit 0 set). `entry_ref_resolve` 80014260 returns the address (-10 for the null EID). The runtime
+makes one record per EID and treats every entry as resident; page streaming (FUN_80013FD8) is not ported.
+Opcode 0x40 kinds 2/3 are `entry_ref_resident` 800143C0 → `entry_record_resident` 8001434C (record, or 1 when a page
+load is requested and no page buffer holds it: FUN_80014148 looks it up in the page table at 800675B4, 0x2C bytes
+each, count 800675B0). Kind 4 (FUN_8001456C) counts free pages, kind 5 (FUN_80014918) counts the listed entries that
+still need a page (0 here).
+
+**Ported (each names its source in the code):** `gool_interpret` 8003A014 with every inline opcode, the operand
+decoders (80039D2C, 80039E10, 80039E80, 80039F74, 80039F9C, `gool_operand_ref_c` 80036D0C, `gool_operand_ref_d`
+80036E30), call / return / branch, `gool_frame_push` 8001C620, `gool_frame_pop` 8001C688, `gool_object_change_state`
+8001C340, `gool_op_change_state` 8003900C, `gool_object_spawn` 80019800, `gool_object_init` 80019988, `entity_spawn`
+80019098, `gool_object_kill` 80019BBC, `gool_object_link` 800189CC, `gool_objects_init` 8001EE64, `gool_object_update`
+8001C718 (the update half), `gool_send_event` 8001CC10, broadcast / send to children with event selector 0
+(`gool_event_step` 8001CEDC over `gool_list_foreach_post` 80018D28 / `gool_tree_foreach_post` 80018B50),
+`gool_op_event_result` 8003981C, the animation-frame ops 80039104 / 800391D8, `gool_op_spawn` 80038AFC, the entity
+property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_property_get_int` 800321D4,
+`entity_path_eval` 8001F054 (not the follow-by-position branch), the misc op 80037698 (sub-ops 1-9, 11, game commands
+2, 8, 9, 14-18), vector op sub-ops 0 and 2, `gool_find_by_entity` 80019FA0 (lists 3 and 4), `gool_pad_test`
+80036FAC, `sin12` 8003D2EC / `cos12` 8003D360, `atan2` 8004F078, `isqrt` 80041A78, `vec_distance_approx` 80030FEC,
+`vec_heading_xz` 80031264, `vec_distance_xz` 80031208.
+
+**Native blocks** run with the interpreter's registers: s0-s7 as in `gool_interpret`, fp = 0x1F800000, a0 =
+1F800060 (the opcode table copy), a1 = the instruction word, a3 = 8003AAD4 (the return address `jalr s5,ra` /
+`jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
+return handler runs, as at 8003AADC.
+
+**Not ported yet (kept to their stack effects; the test counts each call):** object effect 8001BFDC and physics
+8001D63C (every frame), player input and camera FUN_800158E0, sound (ops 0x41, 0x42, voice release in kill), world
+collision (op 0x43 sub-ops 1-6, misc 14, event selectors 1-5), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
+(gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600), the
+request queue 0x48 (FUN_80025FDC), op 0x2E (FUN_8001EAD8), zone lookup misc 9 (FUN_80027DEC), misc 10 (jump table
+80010878), misc 13 nearest object, misc 15 (FUN_8003670C), game commands 0-7 / 10 / 11 / 20 / 21, stacked box links
+in `entity_spawn` (type 0x22), the reclaim search in `gool_object_spawn`, the player respawn record.
+
+**Assumptions to check against the real game:**
+- dt (1F800054) is fixed at 0x22 and the game timer (8005F180) counts one per frame; `g_frameCount` one per frame.
+- The update mask (8006CB94) is all ones; the game sets it per game mode.
+- Entity property lists hold 0 at +4 on the disc, but `entity_path_eval` reads the zone entry from there. The runtime
+  writes the zone's address there when a zone is loaded; the game's writer is not traced yet.
+- Pads read as nothing pressed (records at 80069944 stay 0).
+
+**Seen so far:** in level 11 Crash's object (WillC, g_playerObject) starts in state 0, goes to state 69 (code
+@12DF: reads global 0, the level, to choose its intro) and waits there at the spawn record position; with no physics
+and no input it doesn't move yet. Its effects spawn as children (WillC states 72-75, PartC, ShadC).
 
 ## Entities and property lists (checked 2026-12-14 in Ghidra and on all 1843 zones, `engine/test/entities.ts`)
 
