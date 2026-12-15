@@ -3,10 +3,15 @@
 // (+1 per frame, frame_end 800164AC), and the distance table (8005C724). The world is drawn with the depth buffer
 // (CLAUDE.md), not the game's sorted draw lists.
 //
-// The game camera and the orbit camera need Crash 2's camera paths and Crash himself, which are not ported yet; this
-// view has the free camera only for now.
+// Three cameras (CLAUDE.md), C cycles them:
+// - game: Crash 2's camera (gamecamera.ts) following a stand-in for Crash (a white box; WASD/QE move it), drawing only
+//   the current zone's worlds as main_loop does (it copies the zone's world records for world_render 80041E5C), on
+//   the zone's background (frame_end 8001645C), with the game's projection distance H (focal length H / 192);
+// - orbit: behind and above the stand-in, the mouse turns it;
+// - free: fly anywhere (WASD/QE, mouse to look, wheel for speed). Orbit and free draw every world of the level.
 import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
+import type { GameCamera } from "./gamecamera.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
@@ -117,14 +122,20 @@ void main() {
 }`;
 
 export interface WorldLevel {
-  world: WorldMesh;
-  /** Sky domes, drawn around the camera before the world. */
-  sky: WorldMesh | null;
+  /** Every world (WGEO) of the level by entry ID; sky domes are drawn around the camera, before the others. */
+  worlds: Map<number, { mesh: WorldMesh; sky: boolean }>;
   /** Raw 64 KB texture chunks, by layer. */
   pages: Uint8Array[];
-  /** Where the free camera starts: world units. */
+  /** Where the level starts (the first spawn record): world units. */
   start: [number, number, number];
+  /** The game camera, started on the spawn record's zone and path; null if the game's program file was not given. */
+  camera: GameCamera | null;
 }
+
+export type CameraMode = "game" | "orbit" | "free";
+export const CAMERA_MODES: CameraMode[] = ["game", "orbit", "free"];
+const CHASE_DISTANCE = 1600, CHASE_HEIGHT = 500;
+const WALK = 1200; // the stand-in's speed, world units per second
 
 interface Gpu {
   vao: WebGLVertexArrayObject;
@@ -138,14 +149,21 @@ export class WorldView {
   readonly position = [0, 0, 0];
   yaw = 0;
   pitch = 0;
+  roll = 0;
   speed = 3000; // world units per second
+  cameraMode: CameraMode = "free";
+  /** Called when C changes the camera. */
+  onModeChange: (() => void) | null = null;
+  /** The stand-in for Crash: x.8, as the game keeps positions. */
+  readonly target = [0, 0, 0];
+  private camera: GameCamera | null = null;
+  private marker: Gpu | null = null;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
   private readonly program: WebGLProgram;
   private readonly uniforms: Record<string, WebGLUniformLocation | null> = {};
   private pages: WebGLTexture | null = null;
-  private world: Gpu | null = null;
-  private sky: Gpu | null = null;
+  private worlds = new Map<number, Gpu & { sky: boolean }>();
   private start: [number, number, number] = [0, 0, 0];
   private timer = 0;
   private pending = 0;
@@ -177,11 +195,12 @@ export class WorldView {
 
   load(level: WorldLevel): void {
     const gl = this.gl;
-    this.release(this.world);
-    this.release(this.sky);
+    for (const w of this.worlds.values()) this.release(w);
+    this.worlds.clear();
     gl.deleteTexture(this.pages);
-    this.world = this.upload(level.world);
-    this.sky = level.sky ? this.upload(level.sky) : null;
+    for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky });
+    this.marker ??= this.upload(markerMesh());
+    this.camera = level.camera;
     this.pages = this.texture(gl.TEXTURE_2D_ARRAY);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8UI, 512, 128, Math.max(1, level.pages.length));
     level.pages.forEach((page, i) => {
@@ -191,12 +210,34 @@ export class WorldView {
     this.toStart();
   }
 
-  /** Back to the level's start, looking along -z, a little down. */
+  /** Back to the level's start, looking along -z, a little down; the stand-in and the game camera too. */
   toStart(): void {
     const [x, y, z] = this.start;
     this.position.splice(0, 3, x, y + 900, z + 2400);
     this.yaw = 0;
     this.pitch = -0.3;
+    this.roll = 0;
+    this.target.splice(0, 3, ...this.start.map((v) => Math.round(v * 256)));
+    this.camera?.restart();
+  }
+
+  /** The game and orbit cameras need the game camera (the game's program file). */
+  hasGameCamera(): boolean {
+    return !!this.camera;
+  }
+
+  setCameraMode(mode: CameraMode): void {
+    if (mode !== "free" && !this.camera) mode = "free";
+    this.cameraMode = mode;
+    this.roll = 0;
+    if (mode === "orbit") this.pitch = Math.max(-1.4, Math.min(0.3, this.pitch));
+  }
+
+  /** What the game camera shows: zone, path, progress, mode (for the status line). */
+  cameraInfo(): string {
+    const c = this.camera;
+    if (!c?.zone || !c.path) return "";
+    return `zone ${c.zone.name}, camera path ${c.path.index} (mode ${c.mode}) at ${(c.progress / 256).toFixed(2)} of ${c.path.points - 1}`;
   }
 
   private release(mesh: Gpu | null): void {
@@ -239,6 +280,10 @@ export class WorldView {
     c.tabIndex = 0;
     c.addEventListener("keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.code === "Tab") return;
+      if (e.code === "KeyC" && !e.repeat) {
+        this.setCameraMode(CAMERA_MODES[(CAMERA_MODES.indexOf(this.cameraMode) + 1) % CAMERA_MODES.length]);
+        this.onModeChange?.();
+      }
       this.keys.add(e.code);
       e.preventDefault();
     });
@@ -246,7 +291,7 @@ export class WorldView {
     c.addEventListener("blur", () => this.keys.clear());
     c.addEventListener("pointerdown", (e) => c.setPointerCapture(e.pointerId));
     c.addEventListener("pointermove", (e) => {
-      if (!c.hasPointerCapture(e.pointerId)) return;
+      if (!c.hasPointerCapture(e.pointerId) || this.cameraMode === "game") return;
       this.yaw -= e.movementX * 0.004;
       this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - e.movementY * 0.004));
     });
@@ -257,27 +302,63 @@ export class WorldView {
     }, { passive: false });
   }
 
+  /** The view's axes; roll turns right and up about forward (as the Crash 1 viewer does it). */
   private axes() {
     const [sy, cy, sp, cp] = [Math.sin(this.yaw), Math.cos(this.yaw), Math.sin(this.pitch), Math.cos(this.pitch)];
-    return { right: [cy, 0, -sy], up: [sy * sp, cp, cy * sp], forward: [-cp * sy, sp, -cp * cy] };
+    const right = [cy, 0, -sy], up = [sy * sp, cp, cy * sp], forward = [-cp * sy, sp, -cp * cy];
+    if (!this.roll) return { right, up, forward };
+    const [sz, cz] = [Math.sin(this.roll), Math.cos(this.roll)];
+    return { right: right.map((v, i) => cz * v + sz * up[i]), up: up.map((v, i) => cz * v - sz * right[i]), forward };
   }
 
   private move(seconds: number): void {
-    const { right, forward } = this.axes();
     const key = (plus: string, minus: string) => Number(this.keys.has(plus)) - Number(this.keys.has(minus));
-    const step = this.speed * seconds * (this.keys.has("ShiftLeft") ? 4 : 1);
+    const fast = this.keys.has("ShiftLeft") ? 4 : 1;
     const ahead = key("KeyW", "KeyS");
     const side = key("KeyD", "KeyA");
-    for (let i = 0; i < 3; i++) this.position[i] += (forward[i] * ahead + right[i] * side) * step;
-    this.position[1] += key("KeyE", "KeyQ") * step;
+    const lift = key("KeyE", "KeyQ");
+    if (this.cameraMode === "free") {
+      const { right, forward } = this.axes();
+      const step = this.speed * seconds * fast;
+      for (let i = 0; i < 3; i++) this.position[i] += (forward[i] * ahead + right[i] * side) * step;
+      this.position[1] += lift * step;
+      return;
+    }
+    // the stand-in walks on the ground plane relative to where the view looks
+    const step = WALK * 256 * seconds * fast;
+    const [sy, cy] = [Math.sin(this.yaw), Math.cos(this.yaw)];
+    this.target[0] += Math.round((-sy * ahead + cy * side) * step);
+    this.target[2] += Math.round((-cy * ahead - sy * side) * step);
+    this.target[1] += Math.round(lift * step);
+  }
+
+  /** One game frame of the game camera, then the view from it (game) or behind the stand-in (orbit). */
+  private follow(frames: number): void {
+    const cam = this.camera;
+    if (!cam || this.cameraMode === "free") return;
+    for (let i = 0; i < frames; i++) cam.update(this.target);
+    if (this.cameraMode === "game") {
+      cam.position.forEach((v, i) => (this.position[i] = v / 256));
+      [this.pitch, this.yaw, this.roll] = cam.rotation.map((a) => ((((a << 20) >> 20)) / 2048) * Math.PI);
+      return;
+    }
+    this.pitch = Math.max(-1.4, Math.min(0.3, this.pitch));
+    const { forward } = this.axes();
+    for (let i = 0; i < 3; i++) this.position[i] = this.target[i] / 256 + (i === 1 ? CHASE_HEIGHT : 0) - forward[i] * CHASE_DISTANCE;
+  }
+
+  /** Focal length (vertical, for a 4:3 view): the game camera's H / 192, else 50 degrees. */
+  private focal(): number {
+    return this.cameraMode === "game" && this.camera ? this.camera.projection / 192 : FOCAL;
   }
 
   /** Projection times view; `eye` is the zero vector for the sky, which stays centred on the camera. */
   private matrix(eye: number[]): Float32Array {
     const { right, up, forward } = this.axes();
     const dot = (a: number[]) => a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2];
-    const sx = (FOCAL * 3) / 4;
-    const fy = (FOCAL * SCREEN_HALF) / DRAWN_HALF;
+    const f = this.focal();
+    const sx = (f * 3) / 4;
+    const fy = (f * SCREEN_HALF) / DRAWN_HALF;
     const a = (FAR + NEAR) / (FAR - NEAR);
     const b = (-2 * FAR * NEAR) / (FAR - NEAR);
     const m = new Float32Array(16);
@@ -291,7 +372,10 @@ export class WorldView {
     const seconds = Math.min(0.1, (time - this.lastTime) / 1000);
     this.lastTime = time;
     this.move(seconds);
-    for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) this.timer++;
+    let frames = 0;
+    for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) frames++;
+    this.timer += frames;
+    this.follow(frames);
     if (this.canvas.clientWidth && this.canvas.clientHeight) this.render();
   };
 
@@ -346,11 +430,21 @@ export class WorldView {
     const h = Math.min(height, Math.round(width * shape));
     const [x0, y0] = [Math.floor((width - w) / 2), Math.floor((height - h) / 2)];
     gl.viewport(x0, y0, w, h);
-    gl.scissor(x0, y0, w, h);
     gl.enable(gl.SCISSOR_TEST);
     gl.depthMask(true);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (!this.world) return;
+    // the game camera's background: one colour, or two split at a line that moves with the pitch (frame_end)
+    const game = this.cameraMode === "game" && this.camera;
+    const bg = game ? this.camera!.background() : { top: [0, 0, 0], bottom: [0, 0, 0], split: 216 };
+    const line = Math.round((bg.split / 216) * h);
+    for (const [rgb, from, to] of [[bg.top, h - line, h], [bg.bottom, 0, h - line]] as const) {
+      if (to <= from) continue;
+      gl.scissor(x0, y0 + from, w, to - from);
+      gl.clearColor(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.scissor(x0, y0, w, h);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    if (!this.worlds.size) return;
     gl.useProgram(this.program);
     const u = this.uniforms;
     gl.activeTexture(gl.TEXTURE0);
@@ -362,10 +456,43 @@ export class WorldView {
     gl.uniform1iv(u.uLodShift, LOD_SHIFTS);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    if (this.sky) {
-      this.draw(this.sky, this.matrix([0, 0, 0]));
-      gl.clear(gl.DEPTH_BUFFER_BIT);
+    // the game camera draws the current zone's worlds (sky first, as the zones list them); the others every world
+    const zone = game ? this.camera!.zone : null;
+    const shown = zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
+    const skies = shown.filter((w) => w.sky);
+    for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
+    if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
+    const matrix = this.matrix(this.position);
+    for (const world of shown) if (!world.sky) this.draw(world, matrix);
+    if (this.camera && this.cameraMode !== "free" && this.marker) {
+      gl.uniform1i(u.uTextured, 0);
+      this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
-    this.draw(this.world, this.matrix(this.position));
   }
+}
+
+/** A white box, 100 units on a side, standing on its base: the stand-in for Crash, drawn untextured. */
+function markerMesh(): WorldMesh {
+  const corners = [-50, 50];
+  const faces = [
+    [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 0, 1], [0, 1, 1], [1, 1, 1], [1, 0, 1]],
+    [[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]], [[1, 0, 0], [1, 0, 1], [1, 1, 1], [1, 1, 0]],
+    [[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 0, 0]], [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+  ];
+  const data = new ArrayBuffer(36 * WORLD_STRIDE);
+  const dv = new DataView(data);
+  let o = 0;
+  faces.forEach((face, f) => {
+    const shade = 150 + f * 15;
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      const [x, y, z] = face[k];
+      dv.setFloat32(o, corners[x], true);
+      dv.setFloat32(o + 4, y * 100, true);
+      dv.setFloat32(o + 8, corners[z], true);
+      for (let c = 0; c < 3; c++) dv.setUint8(o + 12 + c, shade);
+      dv.setUint8(o + 15, 255);
+      o += WORLD_STRIDE; // depth point and texture word stay 0: untextured
+    }
+  });
+  return { data, groups: [[0, 0], [0, 0], [0, 0], [0, 36], [0, 0]], table: new Uint32Array(1024), polygons: 12, skipped: 0, missingPages: 0 };
 }

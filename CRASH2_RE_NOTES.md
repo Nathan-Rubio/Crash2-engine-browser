@@ -30,8 +30,11 @@ still stubs.
 World geometry drawn (section "World geometry"; `engine/src/scenery.ts`, `worldmesh.ts`, `worldview.ts`, checked
 on every WGEO by `engine/test/scenery.ts`): the developer page's 3D view shows each level's worlds and sky domes,
 textured, with animated and distance-picked textures, from a free camera.
-Next: zones and camera paths (the game camera, the zone clear colour and render modes), then the stubbed object parts
-(physics, collision, input).
+Game camera ported (section "Zones and the game camera"; `engine/src/gamecamera.ts`, `trig.ts`, run on every level by
+`engine/test/camera.ts`): the developer page's game camera follows a stand-in for Crash along the camera paths, draws
+only the current zone's worlds and clears to the zone's background; orbit and free cameras as in Crash 1 (C cycles).
+Next: the stubbed object parts (physics, collision, input) so Crash himself drives the camera; fog and the zone
+render modes; camera modes 4, 8, 10 and the special follow modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -53,6 +56,25 @@ Next: zones and camera paths (the game camera, the zone clear colour and render 
 | 80016F44 | entry_textures_patch(entry, ?, eid) | runs texture_records_patch for each of an entry's texture records |
 | 80017198 | wgeo_on_load | WGEO handler slot 3: `entry_textures_patch(entry, 1, 0x6396347F)` |
 | 80018474 | texture_records_patch(record, pages) | fills in each record's VRAM bits from its page's VRAM descriptor (see "World geometry") |
+| 800200A8 | camera_set_path(zone, path, progress, flags) | see "Zones and the game camera" |
+| 80026CA0 | camera_update | per frame: bounds, look states, messages, then the mode's function |
+| 800241A8 | camera_reset | follow mode 5, prevRot 0x1001, mode 5, clears the queue and offsets, settings item 1 |
+| 80026A08 | camera_path_place | position and angles of a path at a progress |
+| 8002271C / 80022314 / 80022878 | camera_mode0 / camera_mode3 / camera_mode2_auto | the camera modes |
+| 80022224 | camera_select_settings(n) | 800608D8 = path item 1, 800608DC = item n |
+| 80023154 | camera_rot_blend_start | rotation blend from 80060918 over 0x155 vsync ticks |
+| 8002433C | camera_window_side | player before (−1), inside (0) or past (1) the distance window |
+| 80023B04 | camera_window_at | the window (property 0x142) at a place |
+| 80024658 | camera_chase | where the camera has to go, on its path or a linked one |
+| 80024B6C / 800254D4 | camera_search_pull / camera_search_push | walk one path toward an edge |
+| 80024A48 / 800253B0 | camera_search_pull_both / _push_both | both directions, keep the better |
+| 800267C4 | camera_links | the open links at the path end ahead (property 0x109) |
+| 80023E60 | camera_ease | how far the camera moves this frame |
+| 800231B0 | camera_turn | turn toward the player, blends, smoothing, limits |
+| 800224A0 | camera_sink | properties 0x252/0x254 |
+| 80025D18 | camera_bounds_check | properties 0x1E2-0x1E4, posts message 0 |
+| 80026334 | camera_gates | property 0x1A8 records, handlers at 80010468 |
+| 80031340 / 800312F0 | angles_toward / angle_approach | yaw/pitch toward a vector; angle step with a cap |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
 ## Sources
@@ -432,6 +454,64 @@ overlaps), every entity has a type that is a GOOL map slot holding a GOOL entry.
 except two IDs in level 25 that appear in two zones each. In the browser, level 11's `obj_willy` lands on spawn
 record 0 (x 69600, y 4612, z 180599 vs the spawn's 69600, 4612.4, 180600).
 
+## Zones and the game camera (checked 2026-12-15 in Ghidra; ported in `engine/src/gamecamera.ts`, run on all 38 levels by `engine/test/camera.ts`)
+
+**Zone header (ZDAT item 0)**: +0 world count, 0x30-byte world records from +4 (+0 WGEO EID; the sky dome first
+when the zone has one); +0x184 header items (2), +0x188 camera items, +0x18C entities; +0x190 neighbour count,
++0x194 neighbour zone EIDs (camera links name them by index), +0x1B4 neighbour flags; +0x29C zone flags (0x1000
+special view); +0x2B4..+0x2B6 the far colour (GTE RFC/GFC/BFC, camera_setup_matrices 80017BC4). Item 1 +0: origin
+x, y, z in world units. main_loop draws only the current zone's worlds (its records go to scratch 1F800280).
+
+**Camera paths** are three property lists, camera items 3k, 3k+1, 3k+2 (0x173 = k, 0x174 = 0/1/2 in each).
+- Item 0: 0x29 mode, 0x4B points (row 0, one 3×s16 element per point, zone-relative, not shifted: position x.8 =
+  (origin + point) · 256), 0xC9 ease speed, 0x103 SLST, 0x109 links (keyed: key 0 = links at the start, last key =
+  at the end; 4 bytes each: [0] 1 = enter the other path at its start (else its end), [1] path index, [2] neighbour
+  index), 0x130 projection H (interpolated, default 0x120), 0x176 link masks (start/end, default 0xFFFF), 0x1A8
+  gates, 0x1AA pitch offset toward the player.
+- Item 1: 0x4B two angle triples per point (point i: element 2i = pitch, yaw, roll; 2i+1 a second triple, 80060924),
+  0x119 limits [yaw max, yaw min, pitch max, pitch min] around the path angles, 0x142 distance window
+  [near, far, near2, far2], 0x16E pitch offset, 0x183 weights toward the path angles, 0x1E2-0x1E4 bounds,
+  0x1F9 split line, 0x1FA background [kind, colour, colour 2], 0x252/0x254 camera_sink.
+- Item 2 (or 1, by camera_select_settings): 0x160 mode 2 speed, 0x183, 0x142, 0x16E.
+- Modes on the disc (paths): 0 = 1333, 3 = 454, 2 = 150, 8 = 27, 4 = 24, 10 = 2.
+
+**Property lookups** (entity_property_find 80031AE8, ported as `propertyFind` in `entity.ts`): mode 2 takes row
+`at` by index; modes 0/1/3 take keyed rows at key = progress >> 8 (the last row whose key ≤ it; none before the first
+key; mode 1 exact). Mode 3 interpolates toward the next row: f = (progress − key·256)·256 / ((next − key)·256),
+v = a + ((((b − a)·f) >> 7) + 1 >> 1). Elements start at `elem` of the row.
+
+**camera_set_path (800200A8)**: clamps the progress to the path, records the old angles (80060918), and on a change
+sets the zone, path, progress, point count and mode; a new mode starts camera_rot_blend_start; then
+camera_select_settings, camera_path_place, 80060888 = 0x1AA, link masks from 0x176 on a path change. The camera's
+position and angles become the path's (camera_path_place), H = 0x130. (It also spawns the player and steps the SLST
+draw lists; not ported, as the view draws with the depth buffer.) zdat_level_start (8001F9C4) starts on spawn
+record 0's zone and its path (spawn +4), progress 0.
+
+**camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
+camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the message queue (8002609C: 0 gates,
+0x100 settings item, 0x200/0x300 gate mask 8005B9E4, 0x400 8005B99B, 0x500-0x800 not ported), then the mode:
+- **0 / 3** (camera_mode0 / camera_mode3): camera_window_side measures the player along the view (mode 0:
+  across, x·sin − z·cos of −yaw; mode 3: x·cos + z·sin; mode 8: height). Before the window: camera_chase pushes the
+  camera back to its near edge; past it: pulls forward to the far edge. camera_chase searches the path (both
+  directions), then each open link at the end it runs into (camera_links); camera_ease moves part of the way: the
+  distance along the paths · 0xC9 >> 8, under 9 arrives, else a step of ((min(x, 0x7D000)·300 / 0x7D000 + 100) ·
+  0x10000) / speed. Mode 3 also runs camera_sink; level 3 takes 5/8 of the player's x and yaw 0.
+- **2** (camera_mode2_auto): moves by 0x160 (default 0x100, negative = backward) a frame, takes the first link at an
+  end, continues there if that path is mode 2 too.
+- 4, 8, 10 (80021A08, 800225C0, 80021F4C) and follow modes 6/7/9 (gate types 3/1/5): not ported; the camera
+  stays where its path puts it.
+
+**camera_turn (800231B0)**: angles_toward the player (yaw = atan2(−x, −z); pitch only within 90° of the path's
+yaw), + 0x1AA on the pitch; turned toward the path's angles by 0x183 (halfway without it); + 0x16E on the pitch;
+the mode-change blend; angle_approach(prev, new, 0x80, 0x2D) unless just reset (0x1001), 8005B99B or mode 2; clamped
+by 0x119 around the path's angles (in levels 2 and 5 the yaw range is 0: the yaw is held to the path's).
+
+**Background (frame_end 8001645C)**: 0x1FA of item 1; kind 1 one colour (r, g, b = bytes 0, 1, 2), kind 2 split at
+line (H·sin(pitch)·0xAA >> 20) − (0x1F9 − 0x6C): the first colour above, the second below; none: black. Kind 1 is in
+every level, kind 2 in 0E, 15, 17, 18, 1E, 1F, 24.
+
+**View mapping**: as Crash 1, angles · π / 2048 for pitch, yaw, roll; focal length H / 192.
+
 ## World geometry (checked 2026-12-15 in Ghidra and on all 696 WGEO entries, `engine/test/scenery.ts`)
 
 Read by `engine/src/scenery.ts`; drawn by `engine/src/worldmesh.ts` + `worldview.ts`. Each WGEO entry has 7 items,
@@ -584,5 +664,6 @@ From community knowledge, to check one by one:
 1. Extract Crash 2, read `SYSTEM.CNF`, set up the Ghidra project and the MCP; record the executable facts here.
 2. Make the engine list Crash 2's entries per level (types, counts) and confirm the NSD/level header layout.
 3. Draw a level's world geometry with textures in the free camera. Done 2026-12-15.
+3b. Zones and the game camera, with a stand-in for Crash. Done 2026-12-15.
 4. Zones, camera paths, entities; then objects with GOOL; then Crash himself, collision, the camera, sound.
 5. Warp room, saving, the game page for Crash 2. Then the same steps for Crash 3.

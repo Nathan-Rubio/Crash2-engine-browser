@@ -145,3 +145,86 @@ export function zoneItems(header: Uint8Array): ZoneItems {
   const dv = view(header);
   return { headerItems: dv.getUint32(0x184, true), cameraItems: dv.getUint32(0x188, true), entities: dv.getUint32(0x18c, true) };
 }
+
+/**
+ * A lookup as entity_property_find (80031AE8) does it. `mode` 2: row `at` (an index). Modes 0, 1, 3: rows keyed by
+ * position, `at` is a progress in x.8 (key = at >> 8): mode 0 takes the last row whose key is <= the key (none before
+ * the first key), mode 1 only a row with exactly that key, mode 3 like mode 0 but interpolates `n` elements toward the
+ * next row (0 = the whole row) when it has the same element count and the progress is past the key:
+ * a + ((((b - a) * f) >> 7) + 1 >> 1), f = 256 × the fraction between the two keys.
+ * Returns the elements from `elem` on (3-component kinds give 3 numbers each), the row's element count and the byte
+ * offset of element `elem` (of the row found; mode 3 values may be interpolated), or null where the game returns 0.
+ */
+export function propertyFind(
+  item: Uint8Array, list: PropertyList, id: number, at: number, elem: number, mode: number, n = 0,
+): { values: number[]; count: number; offset: number } | null {
+  const p = findProperty(list, id);
+  if (!p) return null;
+  let row: number;
+  if (mode === 2) {
+    if (p.rows <= at) return null;
+    row = at;
+  } else {
+    if (!p.keys) return null;
+    const key = at >> 8;
+    if (key < p.keys[0]) return null;
+    row = 0;
+    while (row + 1 < p.rows && p.keys[row + 1] <= key) row++;
+    if (mode === 1 && p.keys[row] !== key) return null;
+  }
+  const count = p.counts[row];
+  let offset = p.dataOffset;
+  for (let r = 0; r < row; r++) offset += p.counts[r] * p.elementSize;
+  offset += elem * p.elementSize;
+  const want = mode === 3 ? (n || count) : count - elem;
+  if (mode === 3 ? count < elem + want : count <= elem) return null;
+  const values = readElements(item, p.kind, p.elementSize, offset, want);
+  if (mode === 3 && p.keys && row !== p.rows - 1 && p.counts[row + 1] === count) {
+    const k0 = p.keys[row], span = (p.keys[row + 1] - k0) * 256;
+    const into = at - k0 * 256;
+    if (into !== 0 && span !== 0) {
+      const f = Math.trunc((into * 256) / span);
+      const next = readElements(item, p.kind, p.elementSize, offset + count * p.elementSize, want);
+      const wide = p.kind === 3 || p.kind === 4 || p.kind === 5 || p.kind === 7 || p.kind === 0x13;
+      for (let i = 0; i < values.length; i++) {
+        const d = next[i] - values[i];
+        let v = values[i] + (((wide ? Math.imul(d, f) : d * f) >> 7) + 1 >> 1);
+        if (p.kind === 1) v &= 0xff;
+        else if (p.kind === 0x11) v = (v << 24) >> 24;
+        else if (p.kind === 2) v &= 0xffff;
+        else if (p.kind === 0x12 || p.kind === 6) v = (v << 16) >> 16;
+        else v |= 0;
+        values[i] = v;
+      }
+    }
+  }
+  return { values, count, offset };
+}
+
+/** entity_property_get_int (800321D4): element `elem` of a lookup (mode 3 interpolates just that one), or `fallback`. */
+export function propertyGet(item: Uint8Array, list: PropertyList, id: number, at: number, elem: number, mode: number, fallback: number): number {
+  const r = propertyFind(item, list, id, at, elem, mode, 1);
+  return r ? r.values[0] : fallback;
+}
+
+/** entity_property_count (800322C0): the element count of the row a lookup finds, 0 if none. */
+export function propertyCount(item: Uint8Array, list: PropertyList, id: number, at: number, mode: number): number {
+  return propertyFind(item, list, id, at, 0, mode, 1)?.count ?? 0;
+}
+
+function readElements(item: Uint8Array, kind: number, size: number, offset: number, n: number): number[] {
+  const dv = view(item);
+  const out: number[] = [];
+  for (let i = 0; i < n; i++, offset += size) {
+    switch (kind) {
+      case 1: out.push(dv.getUint8(offset)); break;
+      case 0x11: out.push(dv.getInt8(offset)); break;
+      case 2: out.push(dv.getUint16(offset, true)); break;
+      case 0x12: out.push(dv.getInt16(offset, true)); break;
+      case 6: out.push(dv.getInt16(offset, true), dv.getInt16(offset + 2, true), dv.getInt16(offset + 4, true)); break;
+      case 7: out.push(dv.getInt32(offset, true), dv.getInt32(offset + 4, true), dv.getInt32(offset + 8, true)); break;
+      default: out.push(size >= 4 ? dv.getInt32(offset, true) : dv.getUint8(offset));
+    }
+  }
+  return out;
+}

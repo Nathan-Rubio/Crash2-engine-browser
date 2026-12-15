@@ -1,7 +1,8 @@
 import { AudioOutput } from "./audio/output.ts";
 import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.ts";
 import { LEVEL_NAMES } from "./levels.ts";
-import { readExe, type ExeTables } from "./exe.ts";
+import { GameCamera, readZones } from "./gamecamera.ts";
+import { Trig } from "./trig.ts";
 import { CardDriver } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
 import { entryCount, entryTable, findEntry, goolMap, headerWord3, levelEid, levelId, spawns } from "./nsd.ts";
@@ -10,7 +11,7 @@ import { decodeScenery, type Scenery } from "./scenery.ts";
 import { downloadCard, insertCard, storedCard } from "./session.ts";
 import { pagePreview } from "./texture.ts";
 import { buildWorldMesh } from "./worldmesh.ts";
-import { WorldView } from "./worldview.ts";
+import { WorldView, type CameraMode } from "./worldview.ts";
 
 interface LevelFiles {
   id: number;
@@ -26,7 +27,7 @@ let request = 0;
 /** The levels found in the selection, their list buttons, and the level being shown. */
 let found: { level: LevelFiles; button: HTMLButtonElement }[] = [];
 let shown: LevelFiles | null = null;
-/** The 3D view: Crash 2's world geometry with the free camera (the game and orbit cameras come with the camera port). */
+/** The 3D view: Crash 2's world geometry with the game, orbit and free cameras. */
 let view: WorldView | null = null;
 /** The level's GOOL entries; disassembled the first time the Scripts tab shows them. */
 let scripts: {
@@ -35,8 +36,8 @@ let scripts: {
   known: Set<number>;
   results: Map<string, Listing> | null;
 } | null = null;
-/** Tables from SCUS_949.00. Without them the world is drawn with vertex colours only. */
-let exeTables: ExeTables | null = null;
+/** The game's sine and arctangent tables from SCUS_941.54; without the program file only the free camera works. */
+let trig: Trig | null = null;
 /** Sound effects and music; the browser lets them start at the first click or key press. */
 const audio = new AudioOutput();
 
@@ -153,28 +154,40 @@ function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
 function showWorld(nsf: Nsf, nsd: Uint8Array): string {
   if (!view) {
     view = new WorldView($<HTMLCanvasElement>("view"));
+    view.onModeChange = () => {
+      cameraChoice = view!.cameraMode;
+      setCamera(cameraChoice);
+    };
     // for checks from the browser console during development
     if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view });
   }
   const pages = [...nsf.textures.values()];
   const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
-  const worlds: Scenery[] = [];
-  const skies: Scenery[] = [];
+  const worlds = new Map<number, { mesh: ReturnType<typeof buildWorldMesh>; sky: boolean }>();
+  let skies = 0, polygons = 0, skipped = 0, missing = 0;
   for (const e of nsf.entries.values()) {
     if (e.type !== 3) continue;
-    const s = decodeScenery(e.items);
-    (s.sky ? skies : worlds).push(s);
+    const s: Scenery = decodeScenery(e.items);
+    const mesh = buildWorldMesh([s], layers);
+    worlds.set(e.eid, { mesh, sky: s.sky });
+    skies += Number(s.sky);
+    polygons += mesh.polygons;
+    skipped += mesh.skipped;
+    missing += mesh.missingPages;
   }
-  const world = buildWorldMesh(worlds, layers);
-  const sky = skies.length ? buildWorldMesh(skies, layers) : null;
   const spawn = spawns(nsd)[0];
   const start: [number, number, number] = spawn ? [spawn.x / 256, spawn.y / 256, spawn.z / 256] : [0, 0, 0];
-  view.load({ world, sky, pages, start });
+  let camera: GameCamera | null = null;
+  if (trig && spawn) {
+    camera = new GameCamera(readZones(nsf), trig, levelId(nsd));
+    if (!camera.start(spawn.zone, spawn.path)) camera = null;
+  }
+  view.load({ worlds, pages, start, camera });
   view.textured = $<HTMLInputElement>("textured").checked;
-  const skipped = world.skipped + (sky?.skipped ?? 0);
-  const missing = world.missingPages + (sky?.missingPages ?? 0);
-  return `${worlds.length} worlds and ${skies.length} sky domes, ${world.polygons + (sky?.polygons ?? 0)} polygons` +
-    (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "");
+  setCamera(camera ? cameraChoice : "free");
+  return `${worlds.size - skies} worlds and ${skies} sky domes, ${polygons} polygons` +
+    (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "") +
+    (camera ? "" : trig ? "; no camera path at the start" : "; give SCUS_941.54 too for the game camera");
 }
 
 /** Marks the level's button and shows it; `note` goes after the status line once it is loaded. */
@@ -244,10 +257,10 @@ async function showLevel(level: LevelFiles, note = ""): Promise<void> {
 
 async function showFiles(files: File[]): Promise<void> {
   const mine = ++request;
-  const exe = files.find((f) => f.name.toUpperCase() === "SCUS_949.00");
-  const table = exe ? readExe(await bytes(exe)) : null;
+  const exe = files.find((f) => f.name.toUpperCase() === "SCUS_941.54");
+  const tables = exe ? new Trig(await bytes(exe)) : null;
   if (mine !== request) return;
-  exeTables = table;
+  trig = tables;
   const levels = findLevels(files);
   detail.replaceChildren();
   found = levels.map((level) => {
@@ -350,9 +363,27 @@ $("sound").addEventListener("change", (e) => {
   audio.enabled = (e.target as HTMLInputElement).checked;
 });
 $("reset").addEventListener("click", () => view?.toStart());
-// Only the free camera for now: the game camera needs Crash 2's camera paths, the orbit camera Crash himself.
-for (const option of $<HTMLSelectElement>("camera").options) option.disabled = option.value !== "free";
-$<HTMLSelectElement>("camera").value = "free";
-$("help").textContent = "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed";
+/** The camera picked in the menu (or with C); levels without the game camera show the free one. */
+let cameraChoice: CameraMode = "game";
+const HELP: Record<CameraMode, string> = {
+  game: "Click the view, then WASD to move the white box (Crash's stand-in), Q/E down/up, Shift faster; C changes camera",
+  orbit: "Click the view, then WASD to move the white box, Q/E down/up, drag to turn; C changes camera",
+  free: "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed; C changes camera",
+};
+function setCamera(mode: CameraMode): void {
+  const select = $<HTMLSelectElement>("camera");
+  const game = !!view?.hasGameCamera();
+  for (const option of select.options) option.disabled = option.value !== "free" && !game;
+  view?.setCameraMode(mode);
+  const actual = view?.cameraMode ?? "free";
+  select.value = actual;
+  $("help").textContent = HELP[actual];
+}
+$<HTMLSelectElement>("camera").addEventListener("change", (e) => {
+  cameraChoice = (e.target as HTMLSelectElement).value as CameraMode;
+  setCamera(cameraChoice);
+  $("view").focus();
+});
+setCamera("free");
 // Not in the Crash 2 view yet: the zone effects and the objects
 for (const id of ["effects", "objects"]) $<HTMLInputElement>(id).disabled = true;
