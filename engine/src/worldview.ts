@@ -1,0 +1,371 @@
+// WebGL2 view of a Crash 2 level's world geometry with a free-fly camera. Textures are chosen per polygon on the GPU
+// as the game's world emitters do (80042548 / 80042818): texture records, animation words driven by g_gameTimer
+// (+1 per frame, frame_end 800164AC), and the distance table (8005C724). The world is drawn with the depth buffer
+// (CLAUDE.md), not the game's sorted draw lists.
+//
+// The game camera and the orbit camera need Crash 2's camera paths and Crash himself, which are not ported yet; this
+// view has the free camera only for now.
+import { LOD_SHIFTS } from "./scenery.ts";
+import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
+
+const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
+const NEAR = 30, FAR = 300000;
+const FOCAL = 1 / Math.tan((50 * Math.PI) / 360); // 50 degrees of vertical field of view
+// The view shows the middle 216 lines of the PS1's 512 x 240 screen at 4:3, as the Crash 1 viewer does
+const SCREEN_HALF = 120;
+const DRAWN_HALF = 108;
+
+const VERTEX = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec4 aColor;
+layout(location = 2) in vec3 aDepthPoint;
+layout(location = 3) in uint aTexture; // bits 0-11 texture word, 12-13 corner, 14-31 table base (worldmesh.ts)
+uniform mat4 uMatrix;
+uniform usampler2D uTable;
+uniform uint uTimer;
+uniform int uLodShift[32];
+out vec3 vColor;
+out vec2 vUv;
+flat out uvec4 vTexture; // page layer + 1 (0 = untextured), colour mode | column << 2, CLUT x, CLUT row
+flat out int vBlend;     // 3 = opaque
+
+uint word(uint i) { return texelFetch(uTable, ivec2(int(i & 1023u), int(i >> 10)), 0).r; }
+
+void main() {
+  gl_Position = uMatrix * vec4(aPosition, 1.0);
+  vColor = aColor.rgb;
+  uint texture = aTexture & 0xfffu;
+  uint corner = (aTexture >> 12) & 3u;
+  uint base = aTexture >> 14;
+  vTexture = uvec4(0u);
+  vBlend = 3;
+  vUv = vec2(0.0);
+  if (texture == 0u) return;
+  // the distance table index: the sum of the three screen depths >> 11 (past the table: its last entry)
+  float depth = max(0.0, (uMatrix * vec4(aDepthPoint, 1.0)).w);
+  int shift = uLodShift[clamp(int(3.0 * depth) >> 11, 0, 31)];
+  uint animations = base + ${TABLE_HEAD}u;
+  uint index = texture & 0x7ffu;
+  if ((texture & 0x800u) != 0u) {
+    uint w = word(animations + index);
+    bool lod = (w & 0x80000000u) != 0u;
+    if (!lod) {
+      // animated: frame = ((timer >> bits 26-30) + bits 19-25) & bits 12-18, added to the word's own index; with
+      // bit 11 set the result names a level-of-detail word, else a texture
+      uint frame = ((uTimer >> ((w >> 26) & 31u)) + (w >> 19)) & ((w >> 12) & 0x7fu);
+      index = (w + frame) & 0x7ffu;
+      if ((w & 0x800u) != 0u) {
+        w = word(animations + index);
+        lod = true;
+      }
+    }
+    // level of detail: 2 bits of the word picked by the distance shift, added to its index
+    if (lod) index = (w & 0x7ffu) + ((w >> uint(shift)) & 3u);
+  }
+  uint r = animations + word(base) + (index - 1u) * 3u;
+  uint r0 = word(r), r1 = word(r + 1u), r2 = word(r + 2u);
+  uint clut = r0 >> 16, page = r1 >> 16;
+  uint uv = corner == 0u ? r0 & 0xffffu : corner == 1u ? r1 & 0xffffu : corner == 2u ? r2 & 0xffffu : r2 >> 16;
+  vUv = vec2(float(uv & 0xffu), float(uv >> 8));
+  uint layer = word(base + 2u + ((page >> 10) & 7u));
+  vTexture = uvec4(layer, ((page >> 7) & 3u) | ((page & 3u) << 2), (clut & 0x3fu) * 16u, (clut >> 6) & 0x7fu);
+  vBlend = int((page >> 5) & 3u);
+}`;
+
+// Pages are raw 64 KB chunks, 512 bytes x 128 rows. Like the PS1 GPU: find the texel, then its palette entry.
+const FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2DArray;
+uniform usampler2DArray uPages;
+uniform bool uTextured;
+uniform int uMode;     // -1: the solid pass; 0-2: the semi-transparent texels of polygons in that blend mode
+in vec3 vColor;
+in vec2 vUv;
+flat in uvec4 vTexture;
+flat in int vBlend;
+out vec4 color;
+
+uint byteAt(int x, int y) { return texelFetch(uPages, ivec3(x & 511, y & 127, int(vTexture.x) - 1), 0).r; }
+uint halfAt(int x, int y) { return byteAt(2 * x, y) | (byteAt(2 * x + 1, y) << 8); }
+
+void main() {
+  bool semi = false;
+  vec3 rgb = vColor;
+  if (uTextured && vTexture.x != 0u) {
+    ivec2 uv = ivec2(floor(vUv + 0.001)) & ivec2(255, 127);
+    uint mode = vTexture.y & 3u;
+    int column = int(vTexture.y >> 2) * 64;
+    uint px;
+    if (mode == 0u) {
+      uint index = (halfAt(column + (uv.x >> 2), uv.y) >> uint((uv.x & 3) * 4)) & 15u;
+      px = halfAt(int(vTexture.z + index), int(vTexture.w));
+    } else if (mode == 1u) {
+      px = halfAt(int(vTexture.z + byteAt(column * 2 + uv.x, uv.y)), int(vTexture.w));
+    } else {
+      px = halfAt(column + uv.x, uv.y);
+    }
+    if (px == 0u) discard; // colour 0 is see-through
+    semi = vBlend != 3 && (px & 0x8000u) != 0u; // only texels with the top bit set are blended
+    rgb = vec3(px & 31u, (px >> 5) & 31u, (px >> 10) & 31u) / 31.0 * vColor * (255.0 / 128.0);
+  }
+  if (uMode < 0 ? semi : !semi || vBlend != uMode) discard;
+  color = vec4(min(rgb, 1.0), 1.0);
+}`;
+
+export interface WorldLevel {
+  world: WorldMesh;
+  /** Sky domes, drawn around the camera before the world. */
+  sky: WorldMesh | null;
+  /** Raw 64 KB texture chunks, by layer. */
+  pages: Uint8Array[];
+  /** Where the free camera starts: world units. */
+  start: [number, number, number];
+}
+
+interface Gpu {
+  vao: WebGLVertexArrayObject;
+  buffer: WebGLBuffer;
+  table: WebGLTexture;
+  groups: WorldMesh["groups"];
+}
+
+export class WorldView {
+  textured = true;
+  readonly position = [0, 0, 0];
+  yaw = 0;
+  pitch = 0;
+  speed = 3000; // world units per second
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext;
+  private readonly program: WebGLProgram;
+  private readonly uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private pages: WebGLTexture | null = null;
+  private world: Gpu | null = null;
+  private sky: Gpu | null = null;
+  private start: [number, number, number] = [0, 0, 0];
+  private timer = 0;
+  private pending = 0;
+  private lastTime = 0;
+  private readonly keys = new Set<string>();
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const gl = canvas.getContext("webgl2", { alpha: false });
+    if (!gl) throw new Error("this browser has no WebGL2");
+    this.gl = gl;
+    const program = gl.createProgram()!;
+    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "shader");
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
+    this.program = program;
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode"]) {
+      this.uniforms[name] = gl.getUniformLocation(program, name);
+    }
+    this.addControls();
+    requestAnimationFrame(this.frame);
+  }
+
+  load(level: WorldLevel): void {
+    const gl = this.gl;
+    this.release(this.world);
+    this.release(this.sky);
+    gl.deleteTexture(this.pages);
+    this.world = this.upload(level.world);
+    this.sky = level.sky ? this.upload(level.sky) : null;
+    this.pages = this.texture(gl.TEXTURE_2D_ARRAY);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8UI, 512, 128, Math.max(1, level.pages.length));
+    level.pages.forEach((page, i) => {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, 512, 128, 1, gl.RED_INTEGER, gl.UNSIGNED_BYTE, page.subarray(0, 0x10000));
+    });
+    this.start = level.start;
+    this.toStart();
+  }
+
+  /** Back to the level's start, looking along -z, a little down. */
+  toStart(): void {
+    const [x, y, z] = this.start;
+    this.position.splice(0, 3, x, y + 900, z + 2400);
+    this.yaw = 0;
+    this.pitch = -0.3;
+  }
+
+  private release(mesh: Gpu | null): void {
+    if (!mesh) return;
+    this.gl.deleteVertexArray(mesh.vao);
+    this.gl.deleteBuffer(mesh.buffer);
+    this.gl.deleteTexture(mesh.table);
+  }
+
+  private texture(target: number): WebGLTexture {
+    const gl = this.gl;
+    const texture = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(target, texture);
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    return texture;
+  }
+
+  private upload(mesh: WorldMesh): Gpu {
+    const gl = this.gl;
+    const vao = gl.createVertexArray()!;
+    const buffer = gl.createBuffer()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+    for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, WORLD_STRIDE, 0);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, WORLD_STRIDE, 12);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, WORLD_STRIDE, 16);
+    gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, WORLD_STRIDE, 28);
+    gl.bindVertexArray(null);
+    const table = this.texture(gl.TEXTURE_2D);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
+    return { vao, buffer, table, groups: mesh.groups };
+  }
+
+  private addControls(): void {
+    const c = this.canvas;
+    c.tabIndex = 0;
+    c.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.code === "Tab") return;
+      this.keys.add(e.code);
+      e.preventDefault();
+    });
+    c.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    c.addEventListener("blur", () => this.keys.clear());
+    c.addEventListener("pointerdown", (e) => c.setPointerCapture(e.pointerId));
+    c.addEventListener("pointermove", (e) => {
+      if (!c.hasPointerCapture(e.pointerId)) return;
+      this.yaw -= e.movementX * 0.004;
+      this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - e.movementY * 0.004));
+    });
+    c.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      this.speed = Math.max(200, Math.min(50000, this.speed * step));
+    }, { passive: false });
+  }
+
+  private axes() {
+    const [sy, cy, sp, cp] = [Math.sin(this.yaw), Math.cos(this.yaw), Math.sin(this.pitch), Math.cos(this.pitch)];
+    return { right: [cy, 0, -sy], up: [sy * sp, cp, cy * sp], forward: [-cp * sy, sp, -cp * cy] };
+  }
+
+  private move(seconds: number): void {
+    const { right, forward } = this.axes();
+    const key = (plus: string, minus: string) => Number(this.keys.has(plus)) - Number(this.keys.has(minus));
+    const step = this.speed * seconds * (this.keys.has("ShiftLeft") ? 4 : 1);
+    const ahead = key("KeyW", "KeyS");
+    const side = key("KeyD", "KeyA");
+    for (let i = 0; i < 3; i++) this.position[i] += (forward[i] * ahead + right[i] * side) * step;
+    this.position[1] += key("KeyE", "KeyQ") * step;
+  }
+
+  /** Projection times view; `eye` is the zero vector for the sky, which stays centred on the camera. */
+  private matrix(eye: number[]): Float32Array {
+    const { right, up, forward } = this.axes();
+    const dot = (a: number[]) => a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2];
+    const sx = (FOCAL * 3) / 4;
+    const fy = (FOCAL * SCREEN_HALF) / DRAWN_HALF;
+    const a = (FAR + NEAR) / (FAR - NEAR);
+    const b = (-2 * FAR * NEAR) / (FAR - NEAR);
+    const m = new Float32Array(16);
+    for (let i = 0; i < 3; i++) m.set([right[i] * sx, up[i] * fy, forward[i] * a, forward[i]], i * 4);
+    m.set([-dot(right) * sx, -dot(up) * fy, -dot(forward) * a + b, -dot(forward)], 12);
+    return m;
+  }
+
+  private readonly frame = (time: number): void => {
+    requestAnimationFrame(this.frame);
+    const seconds = Math.min(0.1, (time - this.lastTime) / 1000);
+    this.lastTime = time;
+    this.move(seconds);
+    for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) this.timer++;
+    if (this.canvas.clientWidth && this.canvas.clientHeight) this.render();
+  };
+
+  private draw(mesh: Gpu, matrix: Float32Array): void {
+    const gl = this.gl;
+    const u = this.uniforms;
+    gl.bindVertexArray(mesh.vao);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, mesh.table);
+    gl.uniformMatrix4fv(u.uMatrix, false, matrix);
+    const group = (g: number) => {
+      const [first, count] = mesh.groups[g];
+      if (count) gl.drawArrays(gl.TRIANGLES, first, count);
+    };
+    // solid texels of everything, then each blend mode's see-through texels over them, depth-tested, not written
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.uniform1i(u.uMode, -1);
+    for (let g = 0; g < 5; g++) group(g);
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    gl.blendColor(0, 0, 0, 0.5);
+    for (const mode of [0, 1, 2]) {
+      if (mode === 0) {
+        gl.blendFunc(gl.CONSTANT_ALPHA, gl.CONSTANT_ALPHA);
+        gl.blendEquation(gl.FUNC_ADD);
+      } else gl.blendFunc(gl.ONE, gl.ONE);
+      if (mode === 2) gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+      gl.uniform1i(u.uMode, mode);
+      group(mode);
+      group(4);
+    }
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+  }
+
+  private render(): void {
+    const gl = this.gl;
+    const c = this.canvas;
+    const width = Math.max(1, Math.round(c.clientWidth * devicePixelRatio));
+    const height = Math.max(1, Math.round(c.clientHeight * devicePixelRatio));
+    if (c.width !== width || c.height !== height) {
+      c.width = width;
+      c.height = height;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const shape = (3 / 4) * (DRAWN_HALF / SCREEN_HALF);
+    const w = Math.min(width, Math.round(height / shape));
+    const h = Math.min(height, Math.round(width * shape));
+    const [x0, y0] = [Math.floor((width - w) / 2), Math.floor((height - h) / 2)];
+    gl.viewport(x0, y0, w, h);
+    gl.scissor(x0, y0, w, h);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!this.world) return;
+    gl.useProgram(this.program);
+    const u = this.uniforms;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pages);
+    gl.uniform1i(u.uPages, 0);
+    gl.uniform1i(u.uTable, 1);
+    gl.uniform1i(u.uTextured, Number(this.textured));
+    gl.uniform1ui(u.uTimer, this.timer >>> 0);
+    gl.uniform1iv(u.uLodShift, LOD_SHIFTS);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    if (this.sky) {
+      this.draw(this.sky, this.matrix([0, 0, 0]));
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    }
+    this.draw(this.world, this.matrix(this.position));
+  }
+}

@@ -29,7 +29,7 @@ export const G = {
   currentZone: 0x800608cc | 0, // g_currentZone
   nextLevelId: 0x8005f3f0 | 0, // g_nextLevelId
   spawnIndex: 0x8006cd7c | 0, // g_spawnIndex
-  gameTimer: 0x8005f180 | 0, // read as the game timer by gool_object_update 8001CB4C
+  gameTimer: 0x80060944 | 0, // g_gameTimer: +1 per frame in frame_end (800164AC); 8005F180 is g_paused
   rand: 0x8005f29c | 0, // opcode 0x10's two seed words
   refToggle: 0x8005f290 | 0, // gool_operand_ref_c's scratch slot toggle (slots 1F800040 / 1F800044)
   refToggle2: 0x8005f298 | 0, // FUN_80036E30's toggle; its slot pointer is at 8005F294

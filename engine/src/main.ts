@@ -6,11 +6,11 @@ import { CardDriver } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
 import { entryCount, entryTable, findEntry, goolMap, headerWord3, levelEid, levelId, spawns } from "./nsd.ts";
 import { entryName, loadNsf, NULL_EID, TYPES, type Nsf } from "./nsf.ts";
-import { downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
+import { decodeScenery, type Scenery } from "./scenery.ts";
+import { downloadCard, insertCard, storedCard } from "./session.ts";
 import { pagePreview } from "./texture.ts";
-import { type CameraMode, Viewer } from "./viewer.ts";
-import { Gool } from "./vm.ts";
-import { type CameraPoint } from "./zones.ts";
+import { buildWorldMesh } from "./worldmesh.ts";
+import { WorldView } from "./worldview.ts";
 
 interface LevelFiles {
   id: number;
@@ -26,10 +26,8 @@ let request = 0;
 /** The levels found in the selection, their list buttons, and the level being shown. */
 let found: { level: LevelFiles; button: HTMLButtonElement }[] = [];
 let shown: LevelFiles | null = null;
-let viewer: Viewer | null = null;
-/** The running level's interpreter (its globals go on to the next level the game asks for). */
-let running: Gool | null = null;
-let start: CameraPoint | null = null;
+/** The 3D view: Crash 2's world geometry with the free camera (the game and orbit cameras come with the camera port). */
+let view: WorldView | null = null;
 /** The level's GOOL entries; disassembled the first time the Scripts tab shows them. */
 let scripts: {
   sources: (EntrySource & { name: string })[];
@@ -147,52 +145,46 @@ function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
   return [heading, table];
 }
 
-/** Builds the 3D view of a level and returns a line about it for the status bar. */
-function showWorld(id: number, nsf: Nsf, nsd: Uint8Array, carried: Int32Array | null): string {
-  if (!viewer) {
-    viewer = new Viewer($<HTMLCanvasElement>("view"));
-    viewer.onModeChange = showMode;
-    viewer.onLevelRequest = levelRequest;
+/**
+ * Builds the 3D view of a level from its WGEO entries and returns a line about it for the status bar. Sky domes
+ * (header +0xC = 1) are drawn around the camera; every other world at its origin. The camera starts at the first
+ * spawn record (NSD), where entity_spawn puts Crash.
+ */
+function showWorld(nsf: Nsf, nsd: Uint8Array): string {
+  if (!view) {
+    view = new WorldView($<HTMLCanvasElement>("view"));
+    // for checks from the browser console during development
+    if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view });
   }
-  const r = startLevel(viewer, id, nsf, nsd, carried, exeTables, audio, memoryCard);
-  running = r.vm;
-  start = r.start;
-  showMode();
-  const vm = r.vm;
-  const who = vm.screens ? ", title screens (Enter = Start, Space = X)" : vm.crash() ? "" : ", no Crash in this level";
-  return `${r.polygons} polygons, ${r.spawned} objects running their scripts${who}` + (r.problems ? `, ${r.problems} with problems` : "") +
-    (exeTables ? "" : ", no textures (SCUS_949.00 not in the selection)");
+  const pages = [...nsf.textures.values()];
+  const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
+  const worlds: Scenery[] = [];
+  const skies: Scenery[] = [];
+  for (const e of nsf.entries.values()) {
+    if (e.type !== 3) continue;
+    const s = decodeScenery(e.items);
+    (s.sky ? skies : worlds).push(s);
+  }
+  const world = buildWorldMesh(worlds, layers);
+  const sky = skies.length ? buildWorldMesh(skies, layers) : null;
+  const spawn = spawns(nsd)[0];
+  const start: [number, number, number] = spawn ? [spawn.x / 256, spawn.y / 256, spawn.z / 256] : [0, 0, 0];
+  view.load({ world, sky, pages, start });
+  view.textured = $<HTMLInputElement>("textured").checked;
+  const skipped = world.skipped + (sky?.skipped ?? 0);
+  const missing = world.missingPages + (sky?.missingPages ?? 0);
+  return `${worlds.length} worlds and ${skies.length} sky domes, ${world.polygons + (sky?.polygons ?? 0)} polygons` +
+    (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "");
 }
 
-/**
- * Marks the level's button and shows it; `note` goes after the status line once it is loaded. `carried`: the globals
- * of the level before (lives, fruit, progress), when the game itself switches levels; null starts a new game.
- */
-function pickLevel(level: LevelFiles, note = "", carried: Int32Array | null = null): void {
+/** Marks the level's button and shows it; `note` goes after the status line once it is loaded. */
+function pickLevel(level: LevelFiles, note = ""): void {
   levelList.querySelector("[aria-current]")?.removeAttribute("aria-current");
   found.find((f) => f.level === level)?.button.setAttribute("aria-current", "true");
-  void showLevel(level, note, carried);
+  void showLevel(level, note);
 }
 
-/**
- * The game asked for another level (g_nextLevelId): the island map picked one, or a level ended, was quit, or the
- * lives ran out (all three go back to the title level 0x19). The globals go along, as they do in the game.
- */
-function levelRequest(id: number, gameMode: number, paused: boolean): void {
-  const target = found.find((f) => f.level.id === id)?.level;
-  const carried = running?.globalWords() ?? null;
-  if (target) {
-    pickLevel(target, "", carried);
-    return;
-  }
-  if (!shown) return;
-  const why =
-    gameMode === 0x200 ? "Game Over" : paused ? "Quit to the map" : gameMode === 0x300 || gameMode === 0x400 ? "Level finished" : `Level ${hex(id)} asked for`;
-  const where = id === 0x19 ? "the title level (S0000019) is not in the selection" : `level ${hex(id)} is not in the selection`;
-  pickLevel(shown, `${why}: ${where}, so this level starts again as a new game.`);
-}
-
-async function showLevel(level: LevelFiles, note = "", carried: Int32Array | null = null): Promise<void> {
+async function showLevel(level: LevelFiles, note = ""): Promise<void> {
   const mine = ++request;
   shown = level;
   const title = `${hex(level.id)} ${LEVEL_NAMES[level.id] ?? "(no name)"}`;
@@ -239,10 +231,8 @@ async function showLevel(level: LevelFiles, note = "", carried: Int32Array | nul
       detail.append(name, drawImage(pagePreview(page)));
     }
 
-    // The 3D view is still Crash 1's code, which does not understand Crash 2's formats yet.
     setScripts(nsf, nsd);
-    void carried;
-    const world = "3D view not ported to Crash 2 yet (Entries and Scripts tabs)";
+    const world = showWorld(nsf, nsd);
     const chunks = [...nsf.chunkTypes.values()].reduce((a, b) => a + b, 0);
     status.textContent =
       `${title}: ${chunks} chunks, ${nsf.entries.size + nsf.textures.size} entries read, ${entryCount(nsd)} listed in the NSD, ${ms.toFixed(0)} ms; ${world}` +
@@ -354,31 +344,15 @@ $("tabEntries").addEventListener("click", () => showTab("tabEntries"));
 $("tabScripts").addEventListener("click", () => showTab("tabScripts"));
 $("scriptEntry").addEventListener("change", showScript);
 $("textured").addEventListener("change", (e) => {
-  if (viewer) viewer.textured = (e.target as HTMLInputElement).checked;
-});
-$("effects").addEventListener("change", (e) => {
-  if (viewer) viewer.effects = (e.target as HTMLInputElement).checked;
-});
-$("objects").addEventListener("change", (e) => {
-  if (viewer) viewer.showObjects = (e.target as HTMLInputElement).checked;
+  if (view) view.textured = (e.target as HTMLInputElement).checked;
 });
 $("sound").addEventListener("change", (e) => {
   audio.enabled = (e.target as HTMLInputElement).checked;
 });
-$("reset").addEventListener("click", () => {
-  if (viewer && start) viewer.moveTo(start);
-});
-$("camera").addEventListener("change", (e) => viewer?.setCameraMode((e.target as HTMLSelectElement).value as CameraMode));
-
-/** Shows the controls for the current camera on the bar. */
-function showMode(): void {
-  if (!viewer) return;
-  const mode = viewer.cameraMode;
-  $<HTMLSelectElement>("camera").value = mode;
-  const pad = "Click the view. Arrows/WASD move, Space/K jump, J/Shift or L spin, Enter pause (then Backspace quits)";
-  $("help").textContent = !viewer.playing()
-    ? "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed, C to change camera"
-    : mode === "orbit"
-      ? `${pad}, drag to turn the camera, wheel to zoom, C to change camera. Gamepads work too`
-      : `${pad}, C to change camera. Gamepads work too`;
-}
+$("reset").addEventListener("click", () => view?.toStart());
+// Only the free camera for now: the game camera needs Crash 2's camera paths, the orbit camera Crash himself.
+for (const option of $<HTMLSelectElement>("camera").options) option.disabled = option.value !== "free";
+$<HTMLSelectElement>("camera").value = "free";
+$("help").textContent = "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed";
+// Not in the Crash 2 view yet: the zone effects and the objects
+for (const id of ["effects", "objects"]) $<HTMLInputElement>(id).disabled = true;

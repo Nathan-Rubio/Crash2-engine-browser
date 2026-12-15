@@ -27,7 +27,11 @@ GOOL disassembler written (section "GOOL disassembler"; `engine/src/gool/disasm.
 GOOL runtime written (section "GOOL runtime"; `engine/src/gool/runtime.ts` and `r3000.ts`, run on every level by
 `engine/test/gool.ts`: 0 script faults). The world-dependent parts (physics, collision, sound, input, camera) are
 still stubs.
-Next: world geometry, then zones and camera paths, then the stubbed object parts (physics, collision, input).
+World geometry drawn (section "World geometry"; `engine/src/scenery.ts`, `worldmesh.ts`, `worldview.ts`, checked
+on every WGEO by `engine/test/scenery.ts`): the developer page's 3D view shows each level's worlds and sky domes,
+textured, with animated and distance-picked textures, from a free camera.
+Next: zones and camera paths (the game camera, the zone clear colour and render modes), then the stubbed object parts
+(physics, collision, input).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -44,6 +48,12 @@ Next: world geometry, then zones and camera paths, then the stubbed object parts
 | 8001F9C4 | zdat_level_start | ZDAT handler slot 1: picks the spawn record, resolves its zone, starts the camera on its path |
 | 8002EE48 | level_preload_common_gool | right after nsf_open: GOOL map slots 0, 5, 0x1D, 0x22, 3, 4, 9 (not in levels 0x28, 0x29, 0x3B, 0x3C) |
 | 80049254 | sprintf | |
+| 80011E24 | world_render_set_default_handlers | fills the render mode struct 80062A18 (+0x14..+0x20) with 80042420 / 800426A0 / 80042548 / 80042818 |
+| 80020A24 | world_render_mode_from_zone? | sets the other render modes from the zone's flags (camera property 0x185) |
+| 80016F44 | entry_textures_patch(entry, ?, eid) | runs texture_records_patch for each of an entry's texture records |
+| 80017198 | wgeo_on_load | WGEO handler slot 3: `entry_textures_patch(entry, 1, 0x6396347F)` |
+| 80018474 | texture_records_patch(record, pages) | fills in each record's VRAM bits from its page's VRAM descriptor (see "World geometry") |
+| 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
 ## Sources
 
@@ -364,7 +374,7 @@ request queue 0x48 (FUN_80025FDC), op 0x2E (FUN_8001EAD8), zone lookup misc 9 (F
 in `entity_spawn` (type 0x22), the reclaim search in `gool_object_spawn`, the player respawn record.
 
 **Assumptions to check against the real game:**
-- dt (1F800054) is fixed at 0x22 and the game timer (8005F180) counts one per frame; `g_frameCount` one per frame.
+- dt (1F800054) is fixed at 0x22 and the game timer (`g_gameTimer` 80060944) counts one per frame; `g_frameCount` one per frame.
 - The update mask (8006CB94) is all ones; the game sets it per game mode.
 - Entity property lists hold 0 at +4 on the disc, but `entity_path_eval` reads the zone entry from there. The runtime
   writes the zone's address there when a zone is loaded; the game's writer is not traced yet.
@@ -422,6 +432,69 @@ overlaps), every entity has a type that is a GOOL map slot holding a GOOL entry.
 except two IDs in level 25 that appear in two zones each. In the browser, level 11's `obj_willy` lands on spawn
 record 0 (x 69600, y 4612, z 180599 vs the spawn's 69600, 4612.4, 180600).
 
+## World geometry (checked 2026-12-15 in Ghidra and on all 696 WGEO entries, `engine/test/scenery.ts`)
+
+Read by `engine/src/scenery.ts`; drawn by `engine/src/worldmesh.ts` + `worldview.ts`. Each WGEO entry has 7 items,
+each padded to 4 bytes.
+
+- **Item 0, header (0x4C bytes):** +0/+4/+8 origin x/y/z in world units (positions are x.8: world = position >> 8);
+  +0xC flags (1 = sky dome: drawn around the camera, origin not used; 23 on the disc); +0x10 vertex count,
+  +0x14 triangle count, +0x18 quad count, +0x1C texture record count, +0x20 colour count, +0x24 animation word count;
+  +0x28 texture page count, +0x2C eight TPAG EIDs (the page slots).
+- **Item 1, vertices:** `count` xy words stored backwards (vertex i is the word at base − 4(i+1)), then `count` z
+  halfwords forwards (vertex i at base + 2i), base = item + 4·count. x = s16(word & 0xFFF0), y = s16((word >> 16) &
+  0xFFF0), z = s16(half & 0xFFF0). The low bits are the vertex's colour index: (y bits 0-1) << 8 | (x bits 0-3) << 4 |
+  (z bits 0-3). y bits 2-3 are flags the default renderer does not use.
+- **Item 2, triangles:** the same split layout (word w backwards, halfword h forwards): A = w >> 20, B = (w >> 8) &
+  0xFFF, C = h >> 4; texture word = (w & 0xFF) << 4 | (h & 0xF).
+- **Item 3, quads (8 bytes):** A = w0 >> 20, B = (w0 >> 8) & 0xFFF, C = w1 >> 20, D = (w1 >> 8) & 0xFFF; texture
+  word = (w0 & 0xFF) << 4 | (w1 & 0xF). Drawn as one POLY_GT4 (triangles A B C and B C D). Draw-list kinds:
+  0 triangle, 0x800 quad half A B C, 0x1000 quad half B C D, 0x1800 whole quad.
+- **Item 4, texture records (12 bytes = 6 halfwords):** uvA, CLUT, uvB, tpage, uvC, uvD in GPU format, relative to
+  the record's 64 KB page. tpage bits 0-1 = 64-halfword column in the page, bits 5-6 = blend mode (3 = opaque, code
+  0x34/0x3C; else semi-transparent 0x36/0x3E), bits 7-8 = colour mode (4/8/15-bit; no 15-bit records on the disc),
+  bits 10-12 = page slot. CLUT: x/16 in bits 0-5, row in bits 6-12 within the page. At load,
+  texture_records_patch (80018474) adds the page's VRAM place: tpage bits 2-4 = desc & 0x1C, bit 9 = patched, bit 7
+  of each v |= desc & 0x80, CLUT |= (desc >> 4) & 0x6030. On the disc none of those bits is set yet.
+- **Item 5, colours:** 4 bytes each, RGB: Gouraud vertex colours; they modulate the texture (0x80 = unchanged, as in
+  Crash 1). Untextured polygons are POLY_G3/G4, opaque.
+- **Item 6, animation words.** A polygon's texture word 0 means untextured. Otherwise index = t & 0x7FF, and
+  (world_tri_emit_default 80042548 / world_quad_emit_default 80042818):
+  - bit 11 clear: texture record index − 1.
+  - bit 11 set: w = anim[index]. If w bit 31 is set it is a **level-of-detail** word: index = (w & 0x7FF) +
+    ((w >> shift) & 3). Otherwise it is **animated**: frame = ((g_gameTimer >> ((w >> 26) & 31)) + (w >> 19)) &
+    ((w >> 12) & 0x7F); index = (w + frame) & 0x7FF; if w bit 11 is set, apply the level-of-detail rule to
+    anim[index]. Then record index − 1.
+  - shift: the byte of table 8005C724 (copied to scratch 1F8000D0) at (sz0 + sz1 + sz2) >> 11, the polygon's last
+    three screen depths (A B C for a triangle, B C D for a quad): 1d 1d 1d 1d 1b 1b 19 19 17 17 15 15 13 13 13 13,
+    then 11 ×8, 0f ×8. Nearer polygons take higher bit pairs.
+  - Most textured polygons go through level-of-detail words (785,729 on the disc, against 133,623 direct).
+    Animated words are used in 22 levels (level 11 has none; 0A and 0D have the most, their water).
+- **End markers:** in some worlds the last triangle or the last quad is odd: a vertex past the vertex count (54) or a
+  texture word that can lead out of range (13); 67 polygons on the disc. Never anywhere else. The engine leaves them
+  out (`oddPolygon`); not yet checked against the game's draw lists (SLST), which presumably never name them.
+- **Zone world records:** zone item 0 is a u32 count then 0x30-byte records from +4: +0 WGEO EID. At load
+  zone_worlds_resolve (80018290) fills the rest: +4/+8/+C = header origin − (globals 800607F4/F8/FC >> 8) (zero for
+  skies); +0x10 header, +0x14 item 2, +0x18 item 3, +0x1C item 1, +0x20 item 5, +0x24 item 6, +0x28 item 4,
+  +0x2C header + 0x2C. main_loop copies 8 words per world to scratch 1F800280 + 0x20·i (packed xy origin, z,
+  triangle, quad and vertex bases, colours, animations, textures) for world_render.
+- **world_render (80041E5C)**(g_worldDrawList, frame, &80062A18, g_gameTimer): draw-list ids are u16, bits 13-15
+  world, bits 11-12 kind, bits 0-10 polygon. Render mode struct: +0x10 setup, +0x14 triangle, +0x18 quad, +0x1C
+  triangle emit, +0x20 quad emit (defaults from world_render_set_default_handlers 80011E24; other modes from
+  80020A24 by zone flags). Ordering-table slot = 1904 − (sum of depths >> 5).
+
+What the engine does (and does not do yet):
+- All worlds of the level at once, depth-buffered (CLAUDE.md), not the game's per-zone draw lists; skies first around
+  the camera, then the depth buffer is cleared. The free camera starts at the level's first spawn record.
+- Textures are resolved per vertex on the GPU from a table of animation words and texture records, with the game
+  timer (30 per second) and the distance shift from the polygon's B C D / A B C depth point, so animation and level of
+  detail follow the game's rules. Pages are the raw 64 KB chunks; colour 0 is see-through; texels with bit 15 set are
+  blended in the record's mode (only those texels, as on the GPU).
+- Not yet: the zone clear colour, fog and other render modes (80020A24), the game and orbit cameras (need the
+  camera paths and Crash), per-zone visibility, and 15-bit textures (none in the WGEO records anyway).
+- The game timer was wrongly 8005F180 in `runtime.ts` before 2026-12-15: that is g_paused. g_gameTimer is 80060944
+  (+1 per frame in frame_end, 800164AC).
+
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 
 - **NSF:** same 64 KB chunks as Crash 1 (0x1234 plain, 0x1235 compressed; the Crash 1 decompressor reads them all).
@@ -441,7 +514,8 @@ record 0 (x 69600, y 4612, z 180599 vs the spawn's 69600, 4612.4, 180600).
   8005B914), most levels 1-12.
 - GOOL map: the common object types keep Crash 1's numbers: 0 WillC (Crash), 3 FruiC, 4 DispC, 5 DoctC (Aku Aku),
   9 PartC, 0x1D ShadC, 0x22 BoxsC; level 3C (boot level) maps 4 DispC, 9 PartC, 0x33 TitOC, 0x3E GamOC.
-- **Entry types** (handler table 8005B1E0, 22 records × 0x1C indexed by type - 1: five handlers + name): 1 SVTX,
+- **Entry types** (handler table 8005B1E0, 22 records × 0x1C: an 8-byte name, then five handlers; WGEO slot 3 is
+  wgeo_on_load 80017198, TGEO slot 3 is 80017358): 1 SVTX,
   2 TGEO, 3 WGEO, 4 SLST, 5 TPAG, 6 LDAT, 7 ZDAT, 8 CPAT, 9 BINF, 10 OPAT, 11 GOOL, 12 ADIO, 13 MIDI, 14 INST,
   15 **VCOL** (Crash 1: IMAG), 16 LINK, 17 MDAT, 18 IPAL, 19 PBAK, 20 **SDIO** (Crash 1: CVTX), 21 **VIDO** (new), 22
   unnamed (has handlers, no entries). Used on the disc: SVTX 4018, TGEO 2156, WGEO 696, SLST 1990, TPAG 389, ZDAT
@@ -509,6 +583,6 @@ From community knowledge, to check one by one:
 
 1. Extract Crash 2, read `SYSTEM.CNF`, set up the Ghidra project and the MCP; record the executable facts here.
 2. Make the engine list Crash 2's entries per level (types, counts) and confirm the NSD/level header layout.
-3. Draw a level's world geometry with textures in the free camera.
+3. Draw a level's world geometry with textures in the free camera. Done 2026-12-15.
 4. Zones, camera paths, entities; then objects with GOOL; then Crash himself, collision, the camera, sound.
 5. Warp room, saving, the game page for Crash 2. Then the same steps for Crash 3.
