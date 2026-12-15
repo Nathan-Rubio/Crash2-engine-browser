@@ -1,10 +1,10 @@
 # Builds the engine and publishes the game page on GitHub Pages: the game is the site's front page (index.html) and the
 # developer page moves to dev.html. Only the engine's code (engine/) is published; players open their own disc image.
+# Manual only for now (Actions tab -> Pages -> Run workflow): Crash 2 runs locally until it is ready to publish.
+# To publish on every push again, add back:  push: { branches: [main] }
 name: Pages
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

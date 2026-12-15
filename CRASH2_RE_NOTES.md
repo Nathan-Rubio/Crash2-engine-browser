@@ -17,6 +17,11 @@ records, hash lookup), `engine/src/disc.ts` (accepts SCUS_941.54). `node test/le
 levels and checks the layout: 0 problems. The developer page's Entries tab shows the level header, spawns and GOOL map;
 the 3D view, GOOL scripts, game page and the other Node tests are still Crash 1 code and are not run on Crash 2 yet.
 
+Game loop mapped (section "Game loop"): about 40 functions and 35 globals named in the Ghidra project.
+GOOL format worked out (section "GOOL format"; `engine/src/goolformat.ts`, checked on every GOOL entry by
+`engine/test/goolformat.ts`): Crash 1's bytecode with the opcodes renumbered, plus native R3000 code blocks.
+Next: entity property lists, world geometry, then a Crash 2 GOOL disassembler and interpreter.
+
 ### Named so far (Crash 2, in the Ghidra project)
 
 | Address | Name | Evidence |
@@ -79,6 +84,184 @@ the 3D view, GOOL scripts, game page and the other Node tests are still Crash 1 
   80067594, [4] NSD+0x408 80067598, [5] level header 8006759C, [6] NSD buffer 800675A0, [10] page count, [11..] pages
   stride 0x2C, [0x28F] per-chunk table init 0xFFFFFFEE). CD level file table at 80069034 + level × 12 (+0 NSD
   position, +8 NSF position & 0xFFFFFF), as in Crash 1. Spawn index (warp room) `DAT_8006CD7C`.
+
+## Game loop (checked 2026-12-13 in Ghidra; names set in the project)
+
+Matched against the Crash 1 notes by structure and constants; Crash 1's address in brackets where it is the same
+routine. **?** = tentative.
+
+**Start-up:** `entry` (80049B2C) -> `InitHeap` (8001144C) -> `main` (800117BC): `__main` (80049BD4),
+`g_useCD` (8005F1A4) = 1, `system_init` (80015614: clears the scratchpad, GPU/CD/pad/sound init, opens the root-counter
+event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
+
+**`main_loop(level)` (80011800)** [Crash 1 `game_loop` 80011FC4]:
+1. Once: `game_globals_init?` (8002EFE4), `nsf_open(&g_nsfState, level)`, `level_preload_common_gool` (8002EE48).
+2. Every frame:
+   - Pause: Start (`g_padButtons? & 0x800`, 80069944) toggles `g_paused` (8005F180 = gp+4) and spawns the pause
+     object (`gool_object_spawn(list 1, type 4, subtype 4)`, kept in `g_pauseObject` 8006CBA0); unpausing sends it
+     event 0xC00.
+   - Three empty debug hooks (80011E80/88/90, `jr ra`) around the frame.
+   - `demo_start?` (8002FDCC) when `g_pendingDemo?` (8005F388) is set (spawns type 4 subtype 8).
+   - Level switch: `g_nextLevelId` (8005F3F0) != -1, or game mode 0x200/0x300/0x400 (prints "dead", next = 0x3B):
+     broadcast event 0x2900, `nsf_close` (8001521C), `nsf_open` the new level, preload. -2 = reload the same level.
+   - `nsf_update_paging(-1)` (80012BC4) [800134C8].
+   - `camera_update` (80026CA0) [8002B2BC] unless paused.
+   - `camera_setup_matrices` (80017BC4) [80017A14].
+   - World: if `g_updateMask & 1` and the zone has worlds: `gte_set_rot_matrix` (8004EF28), copies each world's
+     8-word record of the current zone into the scratchpad at 1F800280, `world_wave_phases_update?` (8002FB84),
+     `world_render(g_worldDrawList, nextFrame, &80062A18, g_gameTimer)` (80041E5C); else `ot_clear` (8003BC5C).
+     `world_render` draws from the sorted polygon list (`g_worldDrawList`, 8005F390): u16 ids, bits 13-15 world
+     (8 at most), bit 11-12 tri/quad kind, bits 0-10 polygon. The game draws the world in that order (like Crash 1's
+     SLST; our engine keeps the depth buffer, see CLAUDE.md).
+   - Weather-like effects when `g_updateMask & 0x20000001` and the zone's flags (80062AD8) have 0x10
+     (`effect_draw_rain?` 80044F54, random semi-transparent lines) or 0x400000 (80045218, not looked at).
+   - `gool_update_all(!paused)` (8001C29C) [8001D5EC].
+   - `object_draw_queue_flush` (8003DB94): draws the per-object records queued by `gool_object_render`.
+   - `frame_end` (8001645C) [80016E5C].
+   - Quits when `DAT_8005F1D0` is set (nsf_close, return).
+
+**Objects:**
+- `gool_update_all` (8001C29C): `g_frameCount` (8006CB64) = curFrame clock / 0x22; `gool_frame_reset?` (8002CA98);
+  `gool_scratchpad_setup` (80019F08: dt clamped to 0x66 at 1F800054, `g_gameTimer` at 1F800050, copies 0x9E words
+  from `g_goolOpcodeTable` 8005C514 to 1F800060 and points 1F80005C at the copy); then, when `g_player` is set,
+  `gool_lists_foreach(gool_list_foreach_tree, gool_object_update, run)`.
+- `g_objectLists` (8006CB18): 8 list headers x 8 bytes {tag 2, head}, as in Crash 1. `gool_lists_foreach` (80018DD0)
+  calls a function on each; `gool_list_foreach_tree` (80018CAC); `gool_tree_foreach` (80018AA8, recursive; result
+  -0x19 kills the object, 80019BBC).
+- **Object links moved:** next sibling `+0x48`, first child `+0x4C` (Crash 1: +0x68 / +0x6C). Status at `+0x04`
+  (3 = alive) as in Crash 1. More fields seen: `+0x08` the object's own data (animation/model pointers at +0x20..+0x28),
+  `+0x0C` the GOOL entry (its header item at +0x10: [1] = category 0x100..0x900), `+0x58` interacting object,
+  `+0x5C` event sender, `+0x60/+0x64/+0x68` position, `+0x6C/+0x70/+0x74` rotation, `+0x78` scale,
+  `+0x84/+0x88/+0x8C` velocity, `+0x94` heading, `+0xA8`/`+0xAC`/`+0x100` flag words, `+0xBC` stack pointer,
+  `+0xC0` pc, `+0xC4` frame pointer, `+0xC8` trans block, `+0xCC` event handler, `+0xDC` last update frame,
+  `+0xE8` current animation record (byte 0 = kind: 1 model, 2 sprite, 4 text, 5 fragments), `+0xEC` frame (x.8),
+  `+0xFC` floor height, `+0x104` speed, `+0x108`/`+0x10C` effect id / start frame, `+0x120` render flags.
+- `gool_object_update` (8001C718) [8001DA0C]: needs status 3; update-mask gating by category (0x100 -> 0x20, 0x200
+  -> 0x100, 0x300/0x500/0x600 -> 0x80, 0x400/0x900 -> 0x400; bit 8 overall, bit 0x8000 for flagged objects); runs the
+  trans block (`gool_interpret(obj, 3, 0)`), resumes the code block when the wait at stack[-1] has run out (high
+  byte = frames, low 24 bits = start frame), then `gool_object_effect` (8001BFDC), `gool_object_physics` (8001D63C);
+  then draw gating (bit 4 overall, 0x10/0x40/0x200/0x800 by category) -> `gool_object_render` (8001ABF8).
+- `gool_object_physics` (8001D63C) [8001F30C]: stick steering through speed tables at 8005B7B0-8005B8DC (chosen by
+  flags), velocity from heading x speed, gravity `-4000 x dt` (clamped at -0x2EE000), integration, collision via
+  `object_world_collide?` (80029884), floor snap (`+0xFC`), riding a platform (`+0x58`), player position history.
+- `gool_object_render` (8001ABF8) [8001DE78]: queues a draw record on the next frame's list (+0x2088 head, +0x2090
+  free pointer) with setup/draw/finish functions from tables at 8005B6D0..8005B770, by animation kind.
+  `gool_object_transform` (8001AA80): model matrix from rotation + scale, by a per-object kind table (8005B650).
+- `gool_object_spawn(parent, type, subtype, argc, argv, reclaim)` (80019800) [8001C6C8]: type 0 subtype 0 uses the
+  dedicated player object `g_playerObject` (8006CB10) and sets `g_player` (8005F38C); others come from the free list;
+  -0x16 when none is free. `gool_object_init` (80019988).
+- `gool_send_event(sender, target, event, argc, argv)` (8001CC10) [80024040]: runs the target's event handler
+  (`+0xCC`, interpreter flags 8), else looks the event (>> 8) up in the GOOL entry's event table (u16: 0x8000 =
+  run code at that offset, else a state index) and checks the state's flag mask; `gool_object_change_state`
+  (8001C340) [8001D698]. `gool_broadcast_event` (8001D194) [80025134].
+- **GOOL interpreter** `gool_interpret(obj, flags, out)` (8003A014) [800201DC]: a dispatch loop, not one big switch.
+  See the section "GOOL format" for the opcodes. `tools/ghidra_scripts/FixGoolDispatch.java` adds the 0x4F jump
+  references and a switch override, so the interpreter decompiles as one function (applied to the project on
+  2026-12-13; opcode 0x2F points at the fetch itself, so the fetch label shows as `gool_op_2F`).
+- Entity properties: `entity_property_find` (80031AE8) and `entity_property_get_int` (800321D4: reads u8/u16/s8/s16/u32
+  by the property's type byte & 0x1F = 1/2/0x11/0x12/other). Used e.g. on camera paths (property 0x29 in
+  camera_setup_matrices).
+
+**Camera:** `camera_update` (80026CA0) switches on `g_cameraMode` (800608F0): 0 (8002271C), 2 (80022878),
+3 (80022314), 4 (80021A08), 8 (800225C0), 10 (80021F4C), default `camera_set_path(g_currentZone, g_cameraPath,
+g_cameraProgress, 0)` (800200A8) [80025A60]; zone header byte 8005B994 = 5/6/7/9 picks other followers (80022A5C,
+80022E74, 80022F58). `camera_setup_matrices` (80017BC4): `g_cameraPos` (800607F4) x.8, `g_cameraRot` (80060800),
+background colour from the zone header (+0x2B4..0x2B6), zone flag 0x1000 at +0x29C = a wobbling camera.
+Globals: `g_currentZone` 800608CC, `g_cameraPath` 800608D4, `g_cameraProgress` 800608E0.
+
+**Frame and timing:** `frame_end` (8001645C) [80016E5C]: frame counter 8006CCF0, `g_gameTimer` (80060944) += 1 when
+not paused and `g_updateMask & 0x1000`; screen fade (8006CD18); sky/background bands (80016A60); rotates the
+frame contexts `g_prevFrame`/`g_curFrame`/`g_nextFrame` (80063450/54/58: +0x0C clock, +0x14 dt, +0x18 ordering table,
++0x2088 object draw list); clock `g_vsyncTicks` (8003BEA4, +0x22 per frame in fixed-step mode 0x200000);
+dt `8006CC1C` = 0x11 in demo mode (8006CD14); `g_updateMask` (8006CB94) = `g_updateMaskNext` (8006CB80) at the
+end (both 0x0C01FFFF at level start). Game mode `g_gameMode` (8006CBB4): 0x100 playing, 0x200/0x300/0x400 send the
+game to level 0x3B, 0x600 demo.
+
+**Level-level globals:** `g_levelId` (8005F3EC), `g_nextLevelId` (8005F3F0), `g_spawnIndex` (8006CD7C),
+`g_entityRecords` (8006935C: u16 `level << 9 | entity`, persists) and `g_entityFlags` (8006B1C4, cleared per level;
+`entity_flags_mark_level` 8001F858 sets bit 8 for this level's records), as in Crash 1.
+`entry_ref_resolve(ref, flags, load)` (80014260) [80015118]: an odd value is an EID, looked up and written back.
+
+## GOOL format (checked 2026-12-13 in Ghidra and on all 82 distinct GOOL entries, `engine/test/goolformat.ts`)
+
+In short: **Crash 1's GOOL with the opcodes renumbered to 0x00-0x4E, the object 0x20 bytes shorter in front, and
+native R3000 code embedded in the bytecode.** Reader: `engine/src/goolformat.ts`.
+
+**Entry items** (gool_object_change_state 8001C340, gool_object_init 80019988):
+- 6 items (71 entries: header, code, constants, state map, state descriptors, animations) or 3 (11 code-only
+  entries: header, code, constants), as in Crash 1.
+- item 0, 6 words: [0] object type (= its GOOL map slot, checked for every map slot), [1] category 0x100-0x900,
+  [2] 1 (0 in code-only entries), [3] words before the stack (stack starts at obj + 0x40 + 4 x [3]), [4] event
+  slots (0x50 in every entry), [5] **unknown**, 1-0xDC (it is not the item 3 size; Crash 1 has 2 everywhere).
+- item 3, u16: event slots 0-0x4F, then the initial state of each subtype (`item3[item0[4] + subtype]`, 0xFF = none).
+  An event slot with bit 0x8000 is a code offset run as a subroutine (84 such slots), as in Crash 1.
+- item 4, 16-byte state descriptors: +0 flags (obj+0x100), +4 mask (obj+0xB0), +8 u16 index into the constants of
+  the object's entry giving the code entry (resolved into obj+0x14), +A event / +C trans / +E code block (word
+  offsets in item 1; 0x3FFF none; 0x4000 = in the code entry). Same as Crash 1.
+- Object entry pointers: +0x0C the type's GOOL entry (states, animations at entry+0x24 = item 5), +0x10 the same at
+  spawn (operand constants with bit 10 clear), +0x14 the current state's code entry (constants with bit 10 set).
+
+**Object variables** start at obj+0x40 (Crash 1: +0x60) with the **same numbering as Crash 1**: var n is at
+obj + 0x40 + 4n, so every Crash 1 field above v8 moved down 0x20 bytes (pos +0x60, rot +0x6C, scale +0x78, vel +0x84,
+status +0xA8, mode +0xAC, state mask +0xB0, subtype +0xB4, sp/pc/fp/trans/event/pending +0xBC-+0xD0, result +0xD4,
+frame entered +0xE0, anim +0xE8, anim frame +0xEC, entity +0xF0, state flags +0x100, speed +0x104, sound handle
++0x12C). Links v0-v7 at +0x40-+0x5C: self, parent, sibling, child, creator, player, collider, sender.
+
+**Instructions**: 32-bit words, opcode in bits 24-31, handlers in `g_goolOpcodeTable` (8005C514, 0x4F entries;
+gool_scratchpad_setup copies it to 1F800060 with `copy_halfwords?` 8003B940, count 0x9E halfwords). Operands are
+Crash 1's 12-bit operands exactly (gool_operand_get 80039E80 / gool_operand_ref 80039D2C): constants of +0x10 /
++0x14 entry (bit 10), signed 9-bit << 8, signed 8-bit << 4, frame slot fp + 4 x s7, 0xBE0 null / 0xBF0 pair,
+linked object's var, own var, 0xE1F stack. 6-bit var fields (0x1F = stack): gool_var_ref_pop 80039F74 /
+gool_var_ref_push 80039F9C.
+
+| Op | Crash 1 | Meaning (handler or helper) |
+|---|---|---|
+| 00-27 | 00-27 | unchanged: ADD SUB MUL DIV EQ ANDL ORL AND OR LT LE GT GE MOD XOR TST RAND MOV NOTL approach LEA SHIFT PUSH NOT code address ABS PAD (8003A510 -> 80036FAC) dt-add misc (`gool_op_misc` 80037698) trig (1D) timer-mod (1E, game timer at 1F800050) GLOAD GSTORE (globals at 8006CB70) angle approach2 u16 load/store pair-angle PUSH-addresses item5 address |
+| 28 | new | push entity property B>>8 of obj+0xF0 (A passed along; `gool_op_entity_prop_push` 80037448; never used) |
+| 29 | new | B := entity property A>>8 (`gool_op_entity_prop` 8003756C) |
+| 2A / 4E | new | array load B[A>>8] / store (pops the value) |
+| 2B / 2C | new | trig through 8003A9B8 (2C adds 0x400) |
+| 2D | new | push atan2 (`atan2` 8004F078, table 8005DFCC) |
+| 2E | new | copy a vector to 1F800020 and call 8001EAD8 (not looked at) |
+| 2F / 30 | 80 / 81 | NOP (2F is the fetch itself; 30 an empty function) |
+| 31 | 82 kind 2 | return |
+| 32 / 33 / 34 | 82 kind 0 | branch: always / var != 0 / var == 0 (var bits 14-19); pc += signed bits 0-9 words, pop bits 10-13 words |
+| 35 / 36 / 37 | 82 kind 1 | change state (bits 0-9, args bits 10-13): always / var != 0 / var == 0 (`gool_op_change_state` 8003900C) |
+| 38 / 39 | 83 / 84 | animation frame (imm / var): frame bits 0-6, animation bits 7-15 (item 5 word), wait bits 16-21, facing bits 22-23 |
+| 3A | 85 | vector ops, vectors at obj+0x60 + 12 x n (`gool_op_vector` 8003817C) |
+| 3B | 86 | call (imm14 in item 1; pushes flags, pc, packed fp/sp) |
+| 3C | 87 | send event to a linked object (`gool_op_send_event` 80039310) |
+| 3D / 3E | 88 / 89 | accept / reject the event (`gool_op_event_result` 8003981C), with Crash 1's condition and kind bits |
+| 3F / 46 | 8A / 91 | spawn child (type bits 12-19, subtype 6-11, count 0-5, argc 20-23; 46 = reclaim) (`gool_op_spawn` 80038AFC) |
+| 40 | 8B | entry ops (`gool_op_entry` 80038F00) |
+| 41 | 8C | play sound, handle to obj+0x12C (`gool_op_play_sound` 80038C14) |
+| 42 | 8D | sound control (`gool_op_sound_control` 80038D08) |
+| 43 | 8E | collision / ground follow / floor probes (`gool_op_collision` 80038700) |
+| 44 | 8F | broadcast event (`gool_op_broadcast_event` 80039684) |
+| 45 | 90 | send event, variant (`gool_op_send_event_ex` 800394C4 -> 8001D1E0) |
+| 47 | new | call through a pointer (skips if null) |
+| 48 | new | queue a request {kind 0x500-0x800, 0-3 words} at 8005BA58, 8 at most (`gool_op_queue_request?` 80038E14) |
+| 49 | new | **run native code** at pc (handler 8003AAD4: `jalr s5`) |
+| 4A-4D | new | an entry-backed stream: open / close / seek / draw (`gool_op_stream_*?` 80039A14..80039C08; 6/6/2/2 uses) |
+
+So Crash 1's opcode 0x80 + n is Crash 2's 0x35 + n for n >= 3 (0x83 -> 0x38 ... 0x91 -> 0x46).
+
+**Native code** (opcode 0x49): the words after the 0x49 instruction are R3000 machine code, entered with the
+interpreter's registers live: s0 = object, s5 = pc, s6 = GOOL stack, s7 = frame, fp (s8) = scratchpad 1F800000.
+A block returns with `jalr s5,ra` (0x03E0A809): back into the interpreter's fetch, GOOL goes on at the word after
+the delay slot. `jr ra` with `ori s5,zero,0` in the delay slot ends the routine instead (s5 = 0 -> the return
+handler 8003ABE8; 154 blocks). A block is read in order up to its first exit that none of its own branches jump past
+(PartC and CHeOC have such conditional exits); other branches go to native blocks elsewhere in the same entry,
+across GOOL words (checked: every native branch lands in native code). On the disc: 1418 native blocks, 25,299 words
+(about 20 % of all GOOL code) in 31 of the 82 entries, among them NGinC 449 blocks, CHeOC 144, PartC 102, FflOC 93,
+RivOC 88, RatOC 74, WillC 8. The native code never calls the executable (no `jal`, no other `jalr`) and uses no
+GTE: about 30 integer instructions (lw/sw/lh/sh, addu/addiu/subu, ori/xori/andi/lui, slt/slti/sltiu, mult/div with
+mflo/mfhi, shifts, beq/bne/bgez), memory through s0 (4731), s6 (1728), s7 (560), fp (141) and pointers read from
+the object (linked objects). It looks like GOOL compiled to MIPS: to run it faithfully the engine needs a small
+R3000 integer interpreter working on the object and the GOOL stack, or a per-block port.
+
+Opcode use over the disc (GOOL words only): every opcode 0x00-0x4E occurs except 0x28 and 0x2F. Most used: 11 MOV
+18,825, 34 branch-if-zero 6,365, 00 ADD 6,126, 16 PUSH 6,119, 32 branch 5,347.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 
@@ -156,8 +339,9 @@ From community knowledge, to check one by one:
   a different sort list (SLST) format.
 - **Models and animations:** new frame formats; Crash 3 compresses animation frames. Crash 2/3 Crash has many more
   animations and states (slide, crawl, belly flop, double jump in 3).
-- **GOOL:** a newer interpreter with changed and added opcodes; each object type is still a GOOL entry with states,
-  events and code. The Crash 1 disassembler/decompiler needs a new opcode table.
+- **GOOL:** confirmed 2026-12-13, see "GOOL format": same entries, states, events and operands; opcodes renumbered
+  (0x00-0x4E) with a few new ones, and native R3000 code blocks inside the bytecode. The Crash 1
+  disassembler/decompiler needs the new opcode table and a way to show (and run) native blocks.
 - **Other entry types** to identify: demos, speech (Crash 3), images for the warp rooms and screens, new sound banks.
 - **Game structure:** warp rooms instead of an island map, crystals/gems/relics (Crash 3 time trials), save/load and
   passwords that differ.
