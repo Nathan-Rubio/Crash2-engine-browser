@@ -22,7 +22,9 @@ GOOL format worked out (section "GOOL format"; `engine/src/goolformat.ts`, check
 `engine/test/goolformat.ts`): Crash 1's bytecode with the opcodes renumbered, plus native R3000 code blocks.
 Entity property lists worked out (section "Entities and property lists"; `engine/src/entity.ts`, checked on every
 zone by `engine/test/entities.ts`; the developer page's Entries tab lists each level's entities).
-Next: world geometry, then a Crash 2 GOOL disassembler and interpreter, camera paths.
+GOOL disassembler written (section "GOOL disassembler"; `engine/src/gool/disasm.ts`, listings by
+`engine/test/gooldis.ts`, the developer page's Scripts tab).
+Next: the GOOL interpreter (with an R3000 interpreter for native blocks), then world geometry, camera paths.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -198,7 +200,7 @@ native R3000 code embedded in the bytecode.** Reader: `engine/src/goolformat.ts`
 - item 3, u16: event slots 0-0x4F, then the initial state of each subtype (`item3[item0[4] + subtype]`, 0xFF = none).
   An event slot with bit 0x8000 is a code offset run as a subroutine (84 such slots), as in Crash 1.
 - item 4, 16-byte state descriptors: +0 flags (obj+0x100), +4 mask (obj+0xB0), +8 u16 index into the constants of
-  the object's entry giving the code entry (resolved into obj+0x14), +A event / +C trans / +E code block (word
+  the obj+0x10 entry (the spawn type) giving the code entry (resolved into obj+0x14 by gool_object_change_state), +A event / +C trans / +E code block (word
   offsets in item 1; 0x3FFF none; 0x4000 = in the code entry). Same as Crash 1.
 - Object entry pointers: +0x0C the type's GOOL entry (states, animations at entry+0x24 = item 5), +0x10 the same at
   spawn (operand constants with bit 10 clear), +0x14 the current state's code entry (constants with bit 10 set).
@@ -265,6 +267,49 @@ R3000 integer interpreter working on the object and the GOOL stack, or a per-blo
 Opcode use over the disc (GOOL words only): every opcode 0x00-0x4E occurs except 0x28 and 0x2F. Most used: 11 MOV
 18,825, 34 branch-if-zero 6,365, 00 ADD 6,126, 16 PUSH 6,119, 32 branch 5,347.
 
+## GOOL disassembler (checked 2026-12-15 on all 453 GOOL entries of the 38 levels, `engine/test/gooldis.ts`)
+
+`engine/src/gool/disasm.ts` (with `engine/src/gool/mips.ts` for native blocks) turns a GOOL entry into a listing:
+header, event and subtype maps, state descriptors, then every code word with labels for state blocks, event handlers,
+call targets (`sub_`), code addresses (`code_`) and native branch targets (`n_`). `node test/gooldis.ts <extracted>`
+checks every level (no branch or call outside the code, no GOOL branch into native code, every native branch lands in
+native code, every native block has an exit) and with `OUT=../gool_listings` writes one listing per entry (game data:
+`gool_listings/` is git-ignored). The developer page's Scripts tab shows the same listings.
+
+**Same-named GOOL entries differ between levels**: WillC has 31 versions across the 38 levels (code, constants, states
+and animations), BoxsC 9, PartC 23, PlatC 11, DispC 5, DoctC 6... The engine must always run the level's own copy.
+WillC's constants 1-11 are slots for Crash's extra code entries, used by the states that run code from them:
+1 Wil9C, 2 WilkC, 3 WiltC, 4 WiliC, 5 Wil2C, 6 WiloC, 7 WilnC, 8 WileC, 9 WilaC, 10 WildC, 11 WilsC. A level fills
+in only the slots whose entries it has; the others hold placeholder IDs `2001I`-`2011I` (no such entry on the disc),
+so those states can't be entered there.
+
+Instruction fields checked in the handlers (beyond the opcode table above):
+- 0x18 code address (8003A4A4): destination var bits 18-23 (0x1F push), target bits 0-13 (0x3FFF null), bit 14 =
+  in the state's code entry (obj+0x14) instead of the type's (obj+0x0C). 0x3B call (8003AAEC): same target bits, argc
+  bits 20-23.
+- 0x29 (8003756C): B := entity_property_get_int(entity, A >> 8, row 0, mode 2). 0x28 (80037448): push property B >> 8
+  at progress A (mode 0, interpolated).
+- 0x2B / 0x2C: B := sin(A) / cos(A) (8003A9B8: quarter-wave table at 8005BCB0, full circle 0x1000).
+- 0x3D / 0x3E (gool_op_event_result 8003981C): condition bits 20-21 (0 always, 1 var, 2 !var) on var bits 14-19;
+  action bits 22-23: 0 branch (bits 0-9, pops 10-13) when the condition fails, 1 change state (bits 0-9, argc 10-13),
+  2 return. Returns -0xE outside event handling (status flag 8).
+- 0x3C / 0x44 / 0x45: link (or broadcast selector) bits 21-23, argc 18-20, condition var 12-17 (0 = always), event B.
+- 0x1C misc (gool_op_misc 80037698): sub-op bits 20-23 as Crash 1 except that sub-op 0 is gone; 10 uses the jump
+  table 80010878 (entity flags 0x4/0x8/0x1 as Crash 1). Game commands (sub-op 12, bits 15-19) include 9 next level,
+  12/13 read/write the vsync tick counter, 14-17 set/read a linked object's entry pointers (+0x14 / +0x10), 18
+  **trigger the entity list in property 0x287** (for each entity ID: if its object exists, send it event 0x300
+  with argument 1; else if not done, set its flag 0x2 and send event 0x4800 to the player), 20 analog stick (pad type
+  0x53/0x73), 21 recompute the object's transform. Commands 0-7, 10, 11 are calls not named yet.
+- 0x3A vector (8003817C) and 0x43 collision (80038700): vectors A bits 12-14, B bits 15-17, sub-op bits 18-20 (and
+  link bits 21-23 for vector sub-ops 3 and 6); as Crash 1, plus vector sub-op 3 (model vertex through 8001E8E4).
+- 0x42 sound control (80038D08): voice var bits 12-17 (0 none), kind bits 20-23 (0xF all), new flag bits 18 and 19.
+
+Still shown raw (details for later): 0x2E, 0x40 entry commands, 0x42 kinds, 0x48, 0x4A-0x4D, misc sub-ops 14/15
+and the unnamed game commands, vector sub-op 7, collision sub-op 6.
+
+Entity properties read by GOOL (from the listings): 0x32 (into var 54, 219 reads), 0x277, 0x288, 0x298, 0x2A0,
+0x28B, 0x28C, 0x118.
+
 ## Entities and property lists (checked 2026-12-14 in Ghidra and on all 1843 zones, `engine/test/entities.ts`)
 
 Crash 2 entities and camera paths are **property lists** (Crash 1's fixed-layout entity records are gone).
@@ -301,8 +346,9 @@ is missing), `+0xC` u32 property count, `+0x10` 8-byte headers sorted by ID (bin
 | 0xAA | s32 | subtype (initial state from item3[0x50 + subtype]) |
 
 Type 0x22 (boxes) are linked into stacks by entity_spawn: a box whose first path point is 100 above the previous
-box's (x, y, z each within 9) is linked to it. Other entity properties, read by GOOL through opcodes 28/29 (not identified yet): 0x32 (249
-entities), 0x118 (30), 0x277 (282), 0x287 (143, s16 array), 0x288 (179), 0x28B (36), 0xF2 (58), 0x28C, 0x298,
+box's (x, y, z each within 9) is linked to it. Property 0x287 (143 entities, s16 array) is a list of entity IDs that misc game command 18 triggers (see
+"GOOL disassembler"). Other entity properties, read by GOOL through opcodes 28/29 (not identified yet): 0x32 (249
+entities), 0x118 (30), 0x277 (282), 0x288 (179), 0x28B (36), 0xF2 (58), 0x28C, 0x298,
 0x2A0, 0x2A2. Camera property IDs used by the camera code (camera_set_path 800200A8 and others): 0x29, 0xC9, 0x103,
 0x109, 0x119, 0x130, 0x160, 0x173, 0x176, 0x183, 0x185, 0x186, 0x198, 0x1A8, 0x1AA, 0x1B6, 0x1E2, 0x1E4, 0x1F9,
 0x1FA, 0x252 (meanings not looked at yet).

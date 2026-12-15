@@ -1,5 +1,5 @@
 import { AudioOutput } from "./audio/output.ts";
-import { decompileLevel, type Decompiled, type GoolSource } from "./gool/decompile.ts";
+import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.ts";
 import { LEVEL_NAMES } from "./levels.ts";
 import { readExe, type ExeTables } from "./exe.ts";
 import { CardDriver } from "./memcard.ts";
@@ -30,12 +30,12 @@ let viewer: Viewer | null = null;
 /** The running level's interpreter (its globals go on to the next level the game asks for). */
 let running: Gool | null = null;
 let start: CameraPoint | null = null;
-/** The level's GOOL entries; decompiled the first time the Scripts tab shows them. */
+/** The level's GOOL entries; disassembled the first time the Scripts tab shows them. */
 let scripts: {
-  sources: GoolSource[];
-  typeName: (t: number) => string | undefined;
+  sources: (EntrySource & { name: string })[];
+  map: number[];
   known: Set<number>;
-  results: Map<string, Decompiled> | null;
+  results: Map<string, Listing> | null;
 } | null = null;
 /** Tables from SCUS_949.00. Without them the world is drawn with vertex colours only. */
 let exeTables: ExeTables | null = null;
@@ -239,10 +239,10 @@ async function showLevel(level: LevelFiles, note = "", carried: Int32Array | nul
       detail.append(name, drawImage(pagePreview(page)));
     }
 
-    // The 3D view and the GOOL scripts are still Crash 1's code, which does not understand Crash 2's formats yet.
-    scripts = null;
+    // The 3D view is still Crash 1's code, which does not understand Crash 2's formats yet.
+    setScripts(nsf, nsd);
     void carried;
-    const world = "3D view and scripts not ported to Crash 2 yet (Entries tab)";
+    const world = "3D view not ported to Crash 2 yet (Entries and Scripts tabs)";
     const chunks = [...nsf.chunkTypes.values()].reduce((a, b) => a + b, 0);
     status.textContent =
       `${title}: ${chunks} chunks, ${nsf.entries.size + nsf.textures.size} entries read, ${entryCount(nsd)} listed in the NSD, ${ms.toFixed(0)} ms; ${world}` +
@@ -313,7 +313,7 @@ function setScripts(nsf: Nsf, nsd: Uint8Array): void {
     .map((e) => ({ name: entryName(e.eid), eid: e.eid, items: e.items }))
     .sort((a, b) => Number(b.name === "WillC") - Number(a.name === "WillC") || a.name.localeCompare(b.name));
   const known = new Set([...nsf.entries.keys(), ...nsf.textures.keys()].map((e) => e >>> 0));
-  scripts = { sources, typeName: (t) => (map[t] !== undefined && map[t] !== NULL_EID ? entryName(map[t]) : undefined), known, results: null };
+  scripts = { sources, map, known, results: null };
   const select = $<HTMLSelectElement>("scriptEntry");
   select.replaceChildren(
     ...sources.map((g) => {
@@ -335,18 +335,18 @@ function showScript(): void {
   }
   if (!scripts.results) {
     const began = performance.now();
-    scripts.results = decompileLevel(scripts.sources, { typeName: scripts.typeName, knownEids: scripts.known });
-    console.log(`decompiled ${scripts.sources.length} GOOL entries in ${(performance.now() - began).toFixed(0)} ms`);
+    scripts.results = disassembleLevel(scripts.sources, scripts.known, scripts.map);
+    console.log(`disassembled ${scripts.sources.length} GOOL entries in ${(performance.now() - began).toFixed(0)} ms`);
   }
   const name = $<HTMLSelectElement>("scriptEntry").value;
   const r = scripts.results.get(name);
   if (!r) return;
-  text.textContent = r.text;
+  text.textContent = r.lines.join("\n") + (r.problems.length ? `\n\n; problems:\n${r.problems.map((p) => "; " + p).join("\n")}` : "");
   text.scrollTop = 0;
-  const s = r.stats;
-  info.textContent = `${s.functions} entry points, ${s.instructions} instructions, ${s.gotos} gotos` +
-    (s.problems.length ? `, ${s.problems.length} problems (listed at the end)` : "") +
-    ". Decompiled from the GOOL bytecode; names ending in ? are guesses.";
+  const raw = [...r.raw.values()].reduce((a, b) => a + b, 0);
+  info.textContent = `Crash 2 GOOL disassembly: ${r.lines.length} lines, ${raw} instructions with fields not worked out yet` +
+    (r.problems.length ? `, ${r.problems.length} problems (listed at the end)` : "") +
+    ". Native MIPS blocks are indented under their 0x49 instruction; names ending in ? are guesses.";
 }
 
 $("tab3d").addEventListener("click", () => showTab("tab3d"));
