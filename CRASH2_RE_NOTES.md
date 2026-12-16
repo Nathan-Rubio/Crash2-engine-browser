@@ -6,7 +6,7 @@ date checked. Mark anything not yet checked against the executable or the real g
 The Crash 1 notes (`C:\Users\INTEL\Downloads\Crash\CRASH_RE_NOTES.md`) describe the same family of engine in detail.
 Use them as a map of what to look for, but don't trust a Crash 1 address, offset or constant here until it is checked.
 
-## Status (2026-12-15)
+## Status (2026-12-16)
 
 Milestone 1 done: disc extracted, executable facts recorded, Ghidra project made and analysed, GhidraMCP connected to
 `SCUS_941.54` (checked with `get_program_info`: MD5 `843f68e631f5350df87b513eac19baee`, 872 functions).
@@ -36,8 +36,13 @@ only the current zone's worlds and clears to the zone's background; orbit and fr
 Object physics ported (section "Object physics"; `engine/src/gool/physics.ts`, checked on every level by
 `engine/test/physics.ts`): gool_object_effect, gool_object_physics (all but world collision and touch registration)
 and the pad's D-pad part. Particles fly, boxes fall to their floors, enemies turn.
-Next: world collision (object_world_collide? 80029884) so Crash lands and walks, then drawing objects; fog and the
-zone render modes; camera modes 4, 8, 10 and the special follow modes.
+World collision ported (section "World collision"; `engine/src/gool/collision.ts`, checked on every level by
+`engine/test/collision.ts`): Crash lands, runs, jumps, slides on ice and is stopped by walls. The developer page runs
+Crash himself (`engine/src/player.ts`): arrows/WASD and Space move him, the game camera follows him, the pad steers
+relative to the camera path's yaw (80060914). He is drawn as a white box.
+Next: drawing objects; the solid objects (touch registration 8002C324: crates to stand on, object walls) and
+object-to-object collision (opcode 0x43); the entity spawn queue (8001A23C); fog and the zone render modes; camera
+modes 4, 8, 10 and the special follow modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -87,6 +92,15 @@ zone render modes; camera modes 4, 8, 10 and the special follow modes.
 | 8001EAD8 | vec_camera_to_world | opcode 0x2E |
 | 800158E0 | pad_update | pad records at 80069920 |
 | 800310EC | vec_outside_box | sets +0xA8 0x8000 when outside |
+| 80029884 / 80029D0C / 8002C0F0 | object_world_collide / collide_substeps / collide_move_step | world collision, see "World collision" |
+| 8002B164 / 8002A3B0 / 8003CD0C | collide_floor_step / collide_floor_scan / octree_cells_floor_average | floors |
+| 80029538 / 80030E1C / 80030F58 | collide_cache_refill / box_overlaps_box / box_inside_box | leaf cache at 80067FE4 (collector 8003BF90 is asm, commented) |
+| 8002DE08 / 8003C88C / 8002E280 | collide_walls_step / wall_map_build / wall_map_resolve | walls; also wall_map_cell_free 8002DF68, wall_map_add_steps 8002DFA8, wall_map_stamp_box 8002CB68 |
+| 8002BC38 / 8002B57C / 8003D040 | collide_ceiling_step / collide_ceiling_scan / octree_cells_lowest_bottom | ceilings |
+| 8002BF58 / 80027DEC | collide_zone_check / zone_find_neighbour_at | the object's zone (+0x18), falling out of the zones |
+| 8002A554 / 8002D6E4 / 8002E884 | collide_object_floors / collide_object_walls / collide_path_grid_slide? | not ported |
+| 8001E5FC | value_approach | a toward b by a step |
+| 8001A23C | entity_spawn_queue_run | the spawn/kill queue (80063020, count 8005F3B8): 0x13C spawns from the current zone's first 8 neighbours, 0x13B kills |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
 ## Sources
@@ -399,8 +413,8 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 `jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
 return handler runs, as at 8003AADC.
 
-**Not ported yet (kept to their stack effects; the test counts each call):** world collision inside
-gool_object_physics (80029884) and touch registration (8002C324), the drawing matrices (gool_object_transform
+**Not ported yet (kept to their stack effects; the test counts each call):** touch registration (8002C324) and the
+solid-object parts of world collision (see "World collision"), the drawing matrices (gool_object_transform
 8001AA80), the analog stick and demo playback in pad_update 800158E0, sound (ops 0x41, 0x42, voice release in kill), world
 collision (op 0x43 sub-ops 1-6, misc 14, event selectors 1-5), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600), the
@@ -493,8 +507,8 @@ steps as `rate · dt / 1024` (toward zero), dt = `g_prevFrame` (80063450) +0x14 
    +0x30..+0x44 = (frame +0x1C..+0x24 offset + min +0x28.. / max +0x34..) >> 8 · scale >> 4. Then
    gool_object_transform (8001AA80, drawing matrices by the table at 8005B650; not ported).
 7. +0x58 (the object it touches/stands on) is cleared unless the GOOL header's first word is 5.
-8. +0xAC & 0x40 moves: position += velocity · dt / 1024, or with +0xAC & 8 through **object_world_collide?
-   (80029884)** (not ported: those objects, Crash among them, stay put for now). & 0x8000: the floor +0xFC from the
+8. +0xAC & 0x40 moves: position += velocity · dt / 1024, or with +0xAC & 8 through **object_world_collide
+   (80029884)** (ported, section "World collision"; physics sets +0x11C = 0xFF first). & 0x8000: the floor +0xFC from the
    entity path followed by position (entity_path_eval's projection branch, ported in runtime.ts; +0xA0 distance from
    the path, signed by side; +0xD4 progress; +0xA8 0x200 when off it, which puts the object back). & 0x1000 clamps
    the velocity to ±+0x98. & 0x4000 lands on +0xFC (+0xA8 |= 1, +0x110 = frame, +0x114 = landing speed).
@@ -522,6 +536,74 @@ floors; Crash only gains falling speed (his movement is collision); about 20 kin
 headings (turtles, seals, rats, penguins, armadillos, lab assistants...). The test checks that no object lands below
 its floor, turned angles stay in range (or equal their goal, which the turn helpers return unmasked) and gravity
 stops at −0x2EE000.
+
+## World collision (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/collision.ts`, checked on every level by `engine/test/collision.ts`)
+
+Crash 1's collision (its notes, "Zone collision" and the collision runtime; Crash 1 engine `src/collision.ts`) with
+Crash 2's changes. Everything below is ported unless marked.
+
+**object_world_collide(obj, move, ctx = 80067FE4)** (80029884): data(+8)+0x48 = 0. Step height `8005F204` = 0xF424,
+or 0x27AC4 in levels 0x17/0x1D/0x22/0x25 when +0x100 & 0x20000000. A move that got nowhere last frame (flag
+8005F2D0, move kept at 8005F4A0..A8): if the new move is within 10 of it on every axis, x and z are zeroed. After the
+move: not stuck before, x or z moved, and the position changed by < 2 on every axis → keep the move, stuck = 1; else
+stuck = 0. Writes the position, then if +0xA8 & 0x400 handles the event in +0x11C: ≥ 0x40000 → queue request
+(FUN_80025FDC, **not ported, counted**); 0x3000/0x3100 → gool_broadcast_event(0, ev); 0x900 skipped when grounded;
+0x1F00 skipped when the solid floor (ctx+0x1040) ≠ 0; 0x4200 only below water level 8006CD48 − 0x19000, sent as 0x2100
+with 8006CD48; else gool_send_event(0, obj, ev, 1, [0x6400]).
+
+**collide_substeps** (80029D0C): n = max(|dx|/0x6400, |dy|/0x25800, |dz|/0x6400) + 1 steps of
+d·((i << 8)/n) >> 8 each. (A pre-pass, collide_path_grid_slide? 8002E884, runs when g_updateMask & 0x4000000 and the
+camera path flags 80062AD8 have 0x20000: **not ported, counted**.)
+**collide_move_step** (8002C0F0): floor (8002B164), walls (8002DE08), the nearest free cell (8002E280); target cell =
+trunc((cand − cur)·4 / 0x2000) + 16, back to a position as (r − 16)·0x800 + cur; flag 0x100 when the target was not the
+centre and came back unchanged; then the ceiling (8002BC38) and the zone check (8002BF58).
+
+**Context record 80067FE4:** +0 leaf cache (0x200 × 8 bytes), +0x1000 cached, +0x1004 count, +0x1008 cache box,
++0x1020 query box, +0x1038 floor, +0x103C ceiling, +0x1040 solid floor average, +0x1044 ground average, +0x1048 object
+floor, +0x104C step counter.
+
+**Leaf cache** (collide_cache_refill 80029538): box x/z ±0x12C00, y = p.y + H/2 ± 0x25800 (or −0x10B80/+0x3A480 with
++0x100 & 0x40000000); the current zone's neighbours (header +0x190 count, +0x194 EIDs) with flag 4 (+0x1B4 + 4i)
+whose box overlaps (box_overlaps_box 80030E1C: zone min < box max, box min ≤ zone max). The collector 8003BF90 (asm)
+stores 2 entries per zone header, then each leaf as (child & 0x3FFE) << 2 | depth with the corner >> 4 in s16s.
+Zone item 1 is Crash 1's octree (origin, size, u16 root +0x1C, depths +0x1E/+0x20/+0x22). A leaf of value 0 (child 1) is
+plain ground: it is the most common leaf on the disc (6.4 million).
+**Floor** (collide_floor_step 8002B164): query box ±0x9600, y..y+H (refill unless inside the cache, box_inside_box
+80030F58); scan box x/z ±0x640 from 0x4B00 under the feet to the top, limit = cand.y + step (+ cur.y − cand.y if
+positive). The scan (8003CD0C) takes cells whose top ≤ limit: class < 2 with code 0 or ≥ 0x30 directly, others through
+the callback 8002A1B8. **The floor is the average top** (class 0 → ground average, others → solid average), so an object
+can stand a little inside a cell. +0x100 & 0x40: no floors. No floor or vy > 0 → none (vy > 0 clears flags &
+0xFFDBBFFE). floor = solid (status 0x40001) else ground (status 1); if obj.y (+ step with a solid floor) < floor + 1 →
+y = cur.y, else y = max(cand.y, floor + 1). Landing: +0x114 = vy, vy = 0, flags |= status, +0x110 = frame.
+Object floors (collide_object_floors 8002A554, the solid list 8006CDFC / count 8006CB6C): **not ported, counted**.
+**Cell codes** (callback 8002A1B8, jump table 800104AC, codes 1-38): 1 → 0x700, 2 → 0xC00, 3 → 0x2100, 4 → 0x1F00
+(0x900 for +0x100 & 0x40000000 on class 0), 5 → 0x1E00, 6 → 0xD00, 7-10 → 0x1200 (flags |= 0x2000, no 0x400), 11 →
+0x900, 12 → 0x2300, 13 → 0x3300, 14 → 0x3500 (flags |= 0x2000400; ice: Crash slides, state 5, in level 11),
+15 → flags |= 0x4000000, 18 → 0x4200, 27 → 0x3000, 28 → 0x3100, 29-38 → 0x40000 + code. Then by class: 3 → 0x900,
+5 → 0x4000, 4 and 2 (unless 80062AD8 & 0x200 and +0x100 & 0x24000000 == 0x24000000) stand on it.
+**Walls** (8002DE08): off with current zone header +0x29C & 0x100000 or +0x100 & 0x10000000. A 32 × 32 map of 0x800
+cells around the object (wall_map_build 8003C88C): classes 1/5 are walls between step and top; others (code 0, > 0x1A,
+or invincible: effect 2-4 or +0xB0 & 2) from 0x3200 above the feet; each wall cell's outline gets the footprint disc
+(8005BC18, 32 rows). wall_map_resolve (8002E280) searches the 152 pairs at 8005B520 for the nearest free cell; when
+stuck: depth > 0xFF or riding (+0x58's GOOL header word 0 == 0x22) → flags |= 0x100000 and no move; else flags |=
+0x8000, the step cells are cleared and re-stamped (wall_map_add_steps 8002DFA8, which keeps a stale depth register
+for the cell height; kept) and it searches again with depth 0x100. Object walls (8002D6E4): **not ported, counted**.
+**Ceiling** (8002BC38 / 8002B57C / 8003D040, the lowest bottom of class 0/1/5 cells over x/z ±0x2580 up to
+cand.y + 5H/4): flags |= 0x80 when one is found; if it is below the head and the object is not grounded, y = ceiling −
+H − 1 (swimmers approach at 20000 per step with value_approach 8001E5FC and get event 0x3300), vy > 0 → 0.
+**Zone check** (8002BF58): zone_find_neighbour_at(g_currentZone, cand) (80027DEC, neighbours with flag 4, last first)
+→ obj+0x18. Out of every zone and below the zone's bottom: zone flags 2 (effect ≠ 2) → event 0x900; levels
+0x19/0x20/0x21 without zone flag 0x800 → event 0x2100; else land on the zone's bottom.
+
+**On the disc** (`test/collision.ts`: the player and the entities of his start zone and its neighbours, 600 frames
+with the D-pad up/right/down/left and jumps): Crash lands and walks in all 30 normal levels (92 to 452 frames on the
+ground, 2,800 to 9,700 units from the start), walls stop him at times (levels 0C, 17, 1B, 24). In levels 02 (warp
+room, 32 spawn records), 07, 09 and 1C the start has no collision cell in its column at all (in 02, 1C even outside
+the start zone's box), so the start must be set up by code not ported yet; level 03 (Tiny) gets a known script loop:
+Taz3C's event 3 handler (@182) picks platforms (entities 100-108, TazOC) until one is in state 1 (state flag 8), but
+event 3 comes while they are still rising (state 4); who sends it depends on object-to-object collision (opcode 0x43),
+not ported. In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
+edge, and falls into it otherwise (no object fills it).
 
 ## Zones and the game camera (checked 2026-12-15 in Ghidra; ported in `engine/src/gamecamera.ts`, run on all 38 levels by `engine/test/camera.ts`)
 

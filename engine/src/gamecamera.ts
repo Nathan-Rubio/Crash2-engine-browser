@@ -141,6 +141,12 @@ export class GameCamera {
   private readonly pathRot = [0, 0, 0];
   private readonly prevRot = [0x1001, 0, 0]; // 80060918
   private lookOffset = 0; // 80060888: property 0x1AA, added to the pitch toward the player
+  /**
+   * 80060914, set by camera_setup_matrices (80017BC4, after camera_update): the path's yaw (80060828 & 0xFFF), kept
+   * on mode-4 paths (property 0x29 = 4: set by the mode-4 camera FUN_80021A08, not ported), 0 in level 3. The pad
+   * steers relative to it (gool_object_physics, player_steer_velocity, opcode 0x2E).
+   */
+  steerYaw = 0;
   /** projection distance H (80060884, property 0x130, default 0x120) */
   projection = 0x120;
   private blend = { on: false, start: 0, from: [0, 0, 0] }; // 8005B9C4 / 8005B9C8 / 8005B9D0
@@ -208,6 +214,8 @@ export class GameCamera {
         // modes 4, 8, 10 are not ported yet: like the default case, stay where the path has the camera
         if (this.zone && this.path) this.setPath(this.zone, this.path, this.progress, 0);
     }
+    if (this.path && modeOf(this.path) !== 4) this.steerYaw = this.pathRot[1] & 0xfff;
+    if (this.level === 3) this.steerYaw = 0;
   }
 
   // ---- camera_set_path (800200A8) ----

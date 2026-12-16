@@ -12,6 +12,7 @@
 import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
+import { PAD, type Player } from "./player.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
@@ -130,6 +131,8 @@ export interface WorldLevel {
   start: [number, number, number];
   /** The game camera, started on the spawn record's zone and path; null if the game's program file was not given. */
   camera: GameCamera | null;
+  /** Crash himself (the level's GOOL objects); null without the program file or a player entity: then a stand-in. */
+  player: Player | null;
 }
 
 export type CameraMode = "game" | "orbit" | "free";
@@ -157,6 +160,9 @@ export class WorldView {
   /** The stand-in for Crash: x.8, as the game keeps positions. */
   readonly target = [0, 0, 0];
   private camera: GameCamera | null = null;
+  private player: Player | null = null;
+  /** The pad bits held from the keyboard (game and orbit cameras with Crash). */
+  private held = 0;
   private marker: Gpu | null = null;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
@@ -201,6 +207,7 @@ export class WorldView {
     for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky });
     this.marker ??= this.upload(markerMesh());
     this.camera = level.camera;
+    this.player = level.player;
     this.pages = this.texture(gl.TEXTURE_2D_ARRAY);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8UI, 512, 128, Math.max(1, level.pages.length));
     level.pages.forEach((page, i) => {
@@ -219,6 +226,10 @@ export class WorldView {
     this.roll = 0;
     this.target.splice(0, 3, ...this.start.map((v) => Math.round(v * 256)));
     this.camera?.restart();
+    if (this.player) {
+      this.player.restart();
+      this.target.splice(0, 3, ...this.player.position());
+    }
   }
 
   /** The game and orbit cameras need the game camera (the game's program file). */
@@ -231,6 +242,16 @@ export class WorldView {
     this.cameraMode = mode;
     this.roll = 0;
     if (mode === "orbit") this.pitch = Math.max(-1.4, Math.min(0.3, this.pitch));
+  }
+
+  /** Whether Crash himself is in the view (else the white box stands in for him). */
+  hasPlayer(): boolean {
+    return !!this.player;
+  }
+
+  /** Crash's state and position (for the status line). */
+  playerInfo(): string {
+    return this.player?.info() ?? "";
   }
 
   /** What the game camera shows: zone, path, progress, mode (for the status line). */
@@ -324,6 +345,14 @@ export class WorldView {
       this.position[1] += lift * step;
       return;
     }
+    if (this.player) {
+      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin)
+      const any = (...codes: string[]) => codes.some((c) => this.keys.has(c));
+      this.held = (any("ArrowUp", "KeyW") ? PAD.up : 0) | (any("ArrowDown", "KeyS") ? PAD.down : 0) |
+        (any("ArrowLeft", "KeyA") ? PAD.left : 0) | (any("ArrowRight", "KeyD") ? PAD.right : 0) |
+        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0);
+      return;
+    }
     // the stand-in walks on the ground plane relative to where the view looks
     const step = WALK * 256 * seconds * fast;
     const [sy, cy] = [Math.sin(this.yaw), Math.cos(this.yaw)];
@@ -336,7 +365,14 @@ export class WorldView {
   private follow(frames: number): void {
     const cam = this.camera;
     if (!cam || this.cameraMode === "free") return;
-    for (let i = 0; i < frames; i++) cam.update(this.target);
+    for (let i = 0; i < frames; i++) {
+      // main_loop's order: camera_update on Crash's last position, then gool_update_all (Crash moves)
+      cam.update(this.target);
+      if (this.player) {
+        this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw);
+        this.target.splice(0, 3, ...this.player.position());
+      }
+    }
     if (this.cameraMode === "game") {
       cam.position.forEach((v, i) => (this.position[i] = v / 256));
       [this.pitch, this.yaw, this.roll] = cam.rotation.map((a) => ((((a << 20) >> 20)) / 2048) * Math.PI);

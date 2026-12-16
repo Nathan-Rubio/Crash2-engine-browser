@@ -1,0 +1,638 @@
+// Crash 2's world collision, ported from SCUS_941.54 (see CRASH2_RE_NOTES.md, "World collision"): object_world_collide?
+// (80029884) moves an object through the zone octrees in sub-steps (80029D0C), each one a floor step (8002B164), the
+// wall map (8002DE08, 8003C88C) and its nearest free cell (8002E280), a ceiling (8002BC38, 8002B57C) and the zone
+// check (8002BF58). It is Crash 1's collision (engine/src/collision.ts, move_with_collision 8002BE8C there) with
+// Crash 2's changes. The context record the game keeps at 80067FE4 (leaf cache, query box, results) lives here.
+// Not ported yet (counted): the solid objects (the list at 8006CDFC, 8006CB6C entries, filled by FUN_8002C324:
+// standing on crates, objects as walls and ceilings); the path-grid slide (FUN_8002E884) for camera paths whose
+// property 0x185 has 0x20000.
+import type { GoolRuntime } from "./runtime.ts";
+
+const NONE = -999999999; // the game's "nothing found" (0xC4653601)
+const CTX = 0x80067fe4 | 0; // the collision context (only +0x1040, the solid floor, is read outside this file)
+const C = {
+  stepHeight: 0x8005f204 | 0,
+  stuck: 0x8005f2d0 | 0, // a move that got nowhere last time, kept at 8005F4A0..A8
+  stuckMove: 0x8005f4a0 | 0,
+  pathFlags: 0x80062ad8 | 0, // the camera settings item's property 0x185 (world_render_mode_from_zone? 80020A24)
+  solidCount: 0x8006cb6c | 0,
+  waterLevel: 0x8006cd48 | 0,
+  discTable: 0x8005bc18 | 0, // 32 rows: the object's footprint stamped into the wall map (copied by 8002CAB8)
+  searchTable: 0x8005b520 | 0, // 152 (a, b) pairs: the order free cells are looked for
+};
+const CELL = 0x800; // wall map cells: 32 x 32 around the object
+const FEET = 0x3200; // ground and solid cells are walls from this far above the feet
+
+/** A cached leaf: its value (child & 0x3FFE), corner, size and depth, and its zone's subdivision depths. */
+interface Leaf {
+  v: number;
+  x0: number; y0: number; z0: number;
+  x1: number; y1: number; z1: number;
+  depth: number;
+  maxDepth: number[];
+  size: number[];
+}
+
+const cls = (v: number) => (v & 0xe) >> 1;
+const code = (v: number) => (v & 0x3f0) >> 4;
+const idiv = (a: number, b: number) => (b === 0 ? 0 : Math.trunc((a | 0) / (b | 0)) | 0);
+/** (v · 4) >> 13: a distance in wall map cells, rounded down (8003C88C). */
+const cellFloor = (v: number) => Math.imul(v, 4) >> 13;
+/** The same rounded toward zero (C division by 0x2000, 8002DFA8 / 8002C0F0). */
+const cellTrunc = (v: number) => {
+  const t = Math.imul(v, 4);
+  return (t < 0 ? t + 0x1fff : t) >> 13;
+};
+
+export class WorldCollision {
+  private readonly rt: GoolRuntime;
+  private leaves: Leaf[] = [];
+  private entries = 0;
+  private readonly cacheBox = [0, 0, 0, 0, 0, 0];
+  private cached = false;
+  private readonly query = [0, 0, 0, 0, 0, 0];
+  private readonly wallMap = new Uint32Array(32);
+  private readonly visited = new Uint32Array(128);
+  private readonly disc: Uint32Array;
+  private readonly search: Int8Array;
+  private stepHeight = 0xf424;
+  /** ctx +0x1040 / +0x1044: the last floor step's solid and ground averages (0 for none). */
+  solidFloor = 0;
+  groundFloor = 0;
+
+  constructor(rt: GoolRuntime) {
+    this.rt = rt;
+    const ram = rt.ram;
+    this.disc = Uint32Array.from({ length: 32 }, (_, i) => ram.r32(C.discTable + 4 * i) >>> 0);
+    this.search = Int8Array.from({ length: 0x98 * 2 }, (_, i) => (ram.u8at(C.searchTable + i) << 24) >> 24);
+  }
+
+  // ---- zones ----
+
+  private header(zone: number): number {
+    return this.rt.ram.r32(zone + 0x10);
+  }
+  /** The zone's neighbours that take part in collision (+0x1B4 flag 4), in list order. */
+  private neighbours(zone: number): number[] {
+    const ram = this.rt.ram;
+    const h = this.header(zone);
+    const out: number[] = [];
+    const n = ram.r32(h + 0x190);
+    for (let i = 0; i < n; i++) {
+      if (!(ram.r32(h + 0x1b4 + 4 * i) & 4)) continue;
+      const z = this.rt.resolve(h + 0x194 + 4 * i);
+      if (z < -0xff) out.push(z);
+    }
+    return out;
+  }
+  /** Zone box (origin, size) in engine units, from item 1. */
+  private zoneBox(zone: number): number[] {
+    const c = this.rt.ram.r32(zone + 0x14);
+    return [0, 4, 8, 12, 16, 20].map((o) => this.rt.ram.r32(c + o) << 8);
+  }
+  private inZone(zone: number, p: number[]): boolean {
+    const b = this.zoneBox(zone);
+    return [0, 1, 2].every((a) => b[a] <= p[a] && p[a] < b[a] + b[a + 3]);
+  }
+  /** FUN_80027DEC(g_currentZone, p): the current zone's neighbour holding p (last first), else 0. */
+  zoneAt(p: number[]): number {
+    const zone = this.rt.ram.r32(0x800608cc | 0);
+    if (!zone) return 0;
+    const n = this.neighbours(zone);
+    for (let i = n.length - 1; i >= 0; i--) if (this.inZone(n[i], p)) return n[i];
+    return 0;
+  }
+  private zoneFlags(zone: number): number {
+    return zone ? this.rt.ram.r32(this.header(zone) + 0x29c) : 0;
+  }
+  private currentZoneFlags(): number {
+    return this.zoneFlags(this.rt.ram.r32(0x800608cc | 0));
+  }
+
+  // ---- the object ----
+
+  /** The object's height: the top of its box (data block +0x40), or 0x29900 for +0x100 & 0x40000000. */
+  private height(obj: number): number {
+    const ram = this.rt.ram;
+    return ram.r32(obj + 0x100) & 0x40000000 ? 0x29900 : ram.r32(ram.r32(obj + 8) + 0x40);
+  }
+
+  // ---- the leaf cache (FUN_80029538, octree collection 8003BF90) ----
+
+  private refill(p: number[], obj: number): void {
+    const ram = this.rt.ram;
+    const box = this.cacheBox;
+    const tall = ram.r32(obj + 0x100) & 0x40000000;
+    const mid = tall ? 0 : idiv(this.height(obj), 2);
+    box[0] = p[0] - 0x12c00;
+    box[1] = tall ? p[1] - 0x10b80 : p[1] + mid - 0x25800;
+    box[2] = p[2] - 0x12c00;
+    box[3] = p[0] + 0x12c00;
+    box[4] = tall ? p[1] + 0x3a480 : p[1] + mid + 0x25800;
+    box[5] = p[2] + 0x12c00;
+    this.leaves = [];
+    this.entries = 0;
+    this.cached = true;
+    const zone = ram.r32(0x800608cc | 0);
+    if (!zone) return;
+    for (const z of this.neighbours(zone)) {
+      const b = this.zoneBox(z);
+      // FUN_80030E1C
+      if (b[0] < box[3] && b[1] < box[4] && b[2] < box[5] && box[0] <= b[0] + b[3] && box[1] <= b[1] + b[4] && box[2] <= b[2] + b[5]) {
+        const c = ram.r32(z + 0x14);
+        this.entries += 2; // the zone's sizes and depths
+        const maxDepth = [0x1e, 0x20, 0x22].map((o) => ram.s16(c + o));
+        this.collect(c, ram.u16(c + 0x1c), 0, b, maxDepth, [b[3], b[4], b[5]]);
+      }
+    }
+  }
+  private collect(c: number, child: number, depth: number, b: number[], maxDepth: number[], size: number[]): void {
+    const box = this.cacheBox;
+    if (!(b[0] <= box[3] && b[1] <= box[4] && b[2] <= box[5] && box[0] <= b[0] + b[3] && box[1] <= b[1] + b[4] && box[2] <= b[2] + b[5])) return;
+    if (child === 0) return;
+    if (child & 1) {
+      // 0x200 eight-byte entries; a corner is kept as its offset from the cache box in steps of 16 in a signed 16-bit
+      // field, so it rounds down and wraps more than 0x80000 away; the size comes from the zone and the depth
+      if (this.entries < 0x200) {
+        this.entries++;
+        const [x0, y0, z0] = [0, 1, 2].map((a) => box[a] + ((((b[a] - box[a]) >> 4) << 16) >> 12));
+        this.leaves.push({ v: child & 0x3ffe, x0, y0, z0, x1: x0 + b[3], y1: y0 + b[4], z1: z0 + b[5], depth, maxDepth, size });
+      }
+      return;
+    }
+    const node = c + child;
+    const split = maxDepth.map((m) => depth < m);
+    const half = [0, 1, 2].map((a) => (split[a] ? idiv(b[a + 3], 2) : b[a + 3]));
+    let i = 0;
+    for (let x = 0; x < (split[0] ? 2 : 1); x++)
+      for (let y = 0; y < (split[1] ? 2 : 1); y++)
+        for (let z = 0; z < (split[2] ? 2 : 1); z++) {
+          const cb = [b[0] + x * half[0], b[1] + y * half[1], b[2] + z * half[2], half[0], half[1], half[2]];
+          this.collect(c, this.rt.ram.u16(node + 2 * i++), depth + 1, cb, maxDepth, size);
+        }
+  }
+  /** FUN_80030F58: is the query box strictly inside the cache box? */
+  private queryInside(): boolean {
+    const q = this.query, b = this.cacheBox;
+    return this.cached && b[0] <= q[0] && b[1] <= q[1] && b[2] <= q[2] && q[3] < b[3] && q[4] < b[4] && q[5] < b[5];
+  }
+  private static touches(l: Leaf, q: number[]): boolean {
+    return l.x0 <= q[3] && l.y0 <= q[4] && l.z0 <= q[5] && q[0] <= l.x1 && q[1] <= l.y1 && q[2] <= l.z1;
+  }
+
+  /** move_with_collision(0, 0, 0) (object_world_collide?(0) clears the stuck move): level start. */
+  reset(): void {
+    this.rt.ram.w32(C.stuck, 0);
+    this.cached = false;
+  }
+
+  // ---- the floor (8002B164) ----
+
+  /** The cell callback (8002A1B8): trigger codes and special classes become events; returns 1 when not a floor. */
+  private cellEvent(obj: number, v: number): number {
+    const ram = this.rt.ram;
+    const flags = (f: number) => ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | f);
+    const event = (e: number, f = 0x400) => {
+      ram.w32(obj + 0x11c, e);
+      flags(f);
+    };
+    const k = v ? cls(v) + 1 : 0;
+    const c = code(v);
+    switch (c) {
+      case 1: event(0x700); break;
+      case 2: event(0xc00); break;
+      case 3: event(0x2100); break;
+      case 4:
+        event(0x1f00);
+        if (ram.r32(obj + 0x100) & 0x40000000 && k === 1) {
+          ram.w32(obj + 0x11c, 0x900);
+          return 1;
+        }
+        break;
+      case 5: event(0x1e00); break;
+      case 6: event(0xd00); break;
+      case 7: case 8: case 9: case 10: event(0x1200, 0x2000); break;
+      case 11: event(0x900); return 1;
+      case 12: event(0x2300); break;
+      case 13: event(0x3300); break;
+      case 14: event(0x3500, 0x2000400); break;
+      case 15: flags(0x4000000); break;
+      case 18: event(0x4200); break;
+      case 27: event(0x3000); break;
+      case 28: event(0x3100); break;
+      default:
+        if (c >= 29 && c <= 38) event(0x40000 + c);
+    }
+    if (k === 4) {
+      // class 3: a pit
+      event(0x900);
+      return 1;
+    }
+    if (k === 6) {
+      // class 5
+      event(0x4000);
+      return 0;
+    }
+    if (k === 5) return 1; // class 4
+    if (k === 3) {
+      // class 2: a floor only with the camera path's flag 0x200 for objects with both 0x4000000 and 0x20000000
+      if (!(ram.r32(C.pathFlags) & 0x200)) return 1;
+      return (ram.r32(obj + 0x100) & 0x24000000) === 0x24000000 ? 0 : 1;
+    }
+    return 0;
+  }
+
+  /** FUN_8003CD0C with FUN_8002A3B0's box: the average top of the ground cells and of the other cells under q. */
+  private scanFloor(obj: number, limit: number): [number, number] {
+    let groundN = 0, groundSum = 0, solidN = 0, solidSum = 0;
+    const q = this.query;
+    for (const l of this.leaves) {
+      if (!WorldCollision.touches(l, q)) continue;
+      const k = cls(l.v), c = code(l.v);
+      if (!(k < 2 && (c === 0 || c >= 0x30)) && this.cellEvent(obj, l.v | 1)) continue;
+      if (limit < l.y1) continue;
+      if (k === 0) {
+        groundN++;
+        groundSum += l.y1;
+      } else {
+        solidN++;
+        solidSum += l.y1;
+      }
+    }
+    return [groundN ? idiv(groundSum, groundN) : NONE, solidN ? idiv(solidSum, solidN) : NONE];
+  }
+
+  /** FUN_8002B164: puts cand on the floor and sets the ground flags; returns the step's top height or NONE. */
+  private floorStep(obj: number, cur: number[], cand: number[]): number {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const q = this.query;
+    const h = this.height(obj);
+    q.splice(0, 6, cand[0] - 0x9600, cand[1], cand[2] - 0x9600, cand[0] + 0x9600, cand[1] + h, cand[2] + 0x9600);
+    if (!this.queryInside()) this.refill(cand, obj);
+    // FUN_8002A3B0: x and z +-0x640, from 0x4B00 below the feet to the top of the object
+    let limit = cand[1] + this.stepHeight;
+    if (cur[1] - cand[1] > 0) limit += cur[1] - cand[1];
+    q.splice(0, 6, cand[0] - 0x640, cand[1] - 0x4b00, cand[2] - 0x640, cand[0] + 0x640, cand[1] + h, cand[2] + 0x640);
+    let [ground, solid] = this.scanFloor(obj, limit);
+    if (ram.r32(obj + 0x100) & 0x40) ground = solid = NONE;
+    this.solidFloor = solid === NONE ? 0 : solid;
+    this.groundFloor = ground === NONE ? 0 : ground;
+    // solid objects (FUN_8002A554): not ported yet
+    let status = 0x40001;
+    if (ram.r32(C.solidCount) > 0) rt.count("collision: object floors (FUN_8002A554)");
+    const vy = ram.r32(obj + 0x88);
+    if ((solid === NONE && ground === NONE) || vy > 0) {
+      if (vy > 0) ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) & 0xffdbbffe);
+      return NONE;
+    }
+    let floor = solid;
+    if (solid === NONE) {
+      status = 1;
+      floor = ground;
+    }
+    const objY = ram.r32(obj + 0x64);
+    // ground cells (class 0) never lift the object; the others lift it by up to the step height
+    const highest = solid === NONE ? objY : objY + this.stepHeight;
+    let y: number;
+    if (highest < floor + 1) y = cur[1];
+    else y = cand[1] <= floor + 1 ? floor + 1 : cand[1];
+    cand[1] = y;
+    q[1] = y;
+    q[4] = y + h;
+    if (!this.queryInside()) this.refill(cand, obj);
+    if (vy < 0 && status & 1) {
+      ram.w32(obj + 0x114, vy);
+      ram.w32(obj + 0x88, 0);
+    }
+    ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | status);
+    ram.w32(obj + 0x110, ram.r32(0x8006cb64 | 0));
+    return highest;
+  }
+
+  // ---- walls (8002DE08) ----
+
+  /** FUN_8003CBF0: the footprint disc centred on cell (x, z) into the wall map, once per cell. */
+  private stamp(x: number, z: number): void {
+    const word = (z + 32) * 2 + (x < 0 ? 0 : 1);
+    const bit = 1 << (x < 0 ? x + 32 : x);
+    if (this.visited[word] & bit) return;
+    this.visited[word] |= bit;
+    for (let i = Math.max(0, -z); i < Math.min(32, 32 - z); i++) {
+      this.wallMap[z + i] |= x < 0 ? this.disc[i] << -x : this.disc[i] >>> x;
+    }
+  }
+
+  /** FUN_8003C88C: every wall cell's outline, widened by the footprint. */
+  private buildWallMap(invincible: boolean, yStep: number, yFeet: number, yTop: number, cx: number, cz: number): void {
+    for (const l of this.leaves) {
+      const k = cls(l.v), c = code(l.v);
+      if (k === 3 || k === 4) continue;
+      const wall = k === 1 || k === 5 ? yStep < l.y1 && l.y0 < yTop : (c === 0 || c > 0x1a || invincible) && yFeet < l.y1 && l.y0 < yTop;
+      if (!wall) continue;
+      const xa = cellFloor(l.x0 - cx), xb = cellFloor(l.x1 - cx);
+      const za = cellFloor(l.z0 - cz), zb = cellFloor(l.z1 - cz);
+      // the outline 8 cells at a time: the disc is 32 cells wide, so the stamps overlap
+      if (-32 < za && za < 32) for (let x = xa; ; x += 8) if (x > -32) { if (x >= 32 || x >= xb) break; this.stamp(x, za); }
+      if (-32 < xb && xb < 32) for (let z = za; ; z += 8) if (z > -32) { if (z >= 32 || z >= zb) break; this.stamp(xb, z); }
+      if (-32 < zb && zb < 32) for (let x = xb; ; x -= 8) if (x < 32) { if (x <= -32 || x <= xa) break; this.stamp(x, zb); }
+      if (-32 < xa && xa < 32) for (let z = zb; ; z -= 8) if (z < 32) { if (z <= -32 || z <= za) break; this.stamp(xa, z); }
+    }
+  }
+
+  private wallsOff(obj: number): boolean {
+    return (this.currentZoneFlags() & 0x100000) !== 0 || (this.rt.ram.r32(obj + 0x100) & 0x10000000) !== 0;
+  }
+
+  private wallsStep(cur: number[], obj: number): void {
+    const ram = this.rt.ram;
+    if (!this.wallsOff(obj)) {
+      this.wallMap.fill(0);
+      this.visited.fill(0);
+      const effect = ram.r32(obj + 0x108);
+      const invincible = (effect - 3) >>> 0 < 2 || effect === 2 || (ram.r32(obj + 0xb0) & 2) !== 0;
+      const y = ram.r32(obj + 0x64);
+      this.buildWallMap(invincible, y + this.stepHeight, y + FEET, cur[1] + this.height(obj), cur[0], cur[2]);
+    }
+    // objects as walls (FUN_8002D6E4): not ported yet
+    if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object walls (FUN_8002D6E4)");
+  }
+
+  /** FUN_8002DF68 */
+  private free(x: number, z: number): boolean {
+    return x >>> 0 < 32 && z >>> 0 < 32 && !(this.wallMap[z] & (0x80000000 >>> x));
+  }
+
+  /** FUN_8002CB68: sets or clears a box of cells (relative to the object) in the wall map. */
+  private stampBox(x0: number, z0: number, x1: number, z1: number, set: boolean): void {
+    let mask = 0xffffffff;
+    if (x1 + 16 < 32) {
+      if (x1 + 16 < 1) return;
+      mask = (-1 << (32 - (x1 + 16))) >>> 0;
+    }
+    const left = x0 + 15;
+    if (left >= 32) return;
+    if (left >= 0) mask = (mask & ~(-0x80000000 >> left)) >>> 0;
+    if (!mask) return;
+    for (let row = Math.max(0, z0 + 16); row < Math.min(32, z1 + 16); row++) {
+      this.wallMap[row] = set ? this.wallMap[row] | mask : this.wallMap[row] & ~mask;
+    }
+  }
+
+  /**
+   * FUN_8002DFA8: pass 0 removes the plain boxes of the step cells (classes 1, 5) near the feet, pass 1 adds those of
+   * the others above the feet. The game sizes a cell's height with the depth of the cell before it (a register it has
+   * not set yet for this one); that is kept.
+   */
+  private wallMapAdd(set: boolean, pass: number, p: number[]): number {
+    let count = 0;
+    let prevDepth = 0;
+    for (const l of this.leaves) {
+      const k = cls(l.v) + 1;
+      if (k === 5) continue;
+      const step = k === 2 || k === 6;
+      if (pass === 0 ? !step : step) continue;
+      const bottom = l.y0 - p[1];
+      const top = bottom + ((l.size[1] << 0) >> Math.min(prevDepth, l.maxDepth[1]));
+      if (pass === 0 ? !(bottom < 0x6401 && top > -0x19001) : top < 0) continue;
+      prevDepth = l.depth;
+      count++;
+      this.stampBox(cellTrunc(l.x0 - p[0]), cellTrunc(l.z0 - p[2]), cellTrunc(l.x1 - p[0]), cellTrunc(l.z1 - p[2]), set);
+    }
+    return count;
+  }
+
+  /** FUN_8002E280: the free cell nearest to the wanted one, or null (and +0xA8 |= 0x100000) when stuck. */
+  private resolveWalls(cur: number[], tx: number, tz: number, obj: number, depth: number): [number, number] | null {
+    const ram = this.rt.ram;
+    const on = ram.r32(obj + 0x58);
+    const riding = on !== 0 && ram.r32(ram.r32(ram.r32(on + 0xc) + 0x10)) === 0x22;
+    const s = this.search;
+    for (;;) {
+      if (this.free(tx, tz) || this.wallsOff(obj)) return [tx, tz];
+      for (let i = 0; i < s.length; i += 2) {
+        const a = s[i], b = s[i + 1];
+        const tries = [[a, b], [a, -b], [-a, b], [-a, -b]];
+        if (a !== b) tries.push([b, a], [b, -a], [-b, a], [-b, -a]);
+        for (const [dx, dz] of tries) if (this.free(tx + dx, tz + dz)) return [tx + dx, tz + dz];
+      }
+      if ((tx === 16 && tz === 16) || riding || this.wallMap.every((w) => w === 0xffffffff)) break;
+      tx = tz = 16;
+      depth++;
+    }
+    if (depth > 0xff || riding) {
+      ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x100000);
+      return null;
+    }
+    ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x8000);
+    if (this.wallMapAdd(false, 0, cur)) {
+      this.wallMapAdd(true, 1, cur);
+      if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object walls (FUN_8002D6E4)");
+    }
+    return this.resolveWalls(cur, tx, tz, obj, 0x100);
+  }
+
+  // ---- the ceiling (8002BC38, 8002B57C) ----
+
+  private ceilingScan(obj: number, cand: number[], stuck: boolean): number {
+    const ram = this.rt.ram;
+    const tall = ram.r32(obj + 0x100) & 0x40000000;
+    const swim = ram.r32(obj + 0x100) & 0x40;
+    const h = this.height(obj);
+    const q = this.query;
+    if (!swim) {
+      const top = cand[1] + h;
+      let y0: number;
+      if (stuck) y0 = tall ? top - 0x5320 : top - idiv(h, 8);
+      else if (tall) y0 = top - 0x14c80;
+      else {
+        let d = idiv(h, 2);
+        if (d >= 0x19000) d = idiv(h, 4) > 0x19000 ? idiv(h, 4) : 0x19000;
+        y0 = top - d;
+      }
+      q.splice(0, 6, cand[0] - 0x4b00, y0, cand[2] - 0x4b00, cand[0] + 0x4b00, top, cand[2] + 0x4b00);
+    } else {
+      q.splice(0, 6, cand[0] - 0x4b00, cand[1] - (tall ? 0xa640 : idiv(h, 4)), cand[2] - 0x4b00, cand[0] + 0x4b00, cand[1] + (tall ? 0x53200 : h * 2), cand[2] + 0x4b00);
+    }
+    // objects with +0xAC & 0x8000000 (crates broken from below): not ported yet
+    if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object ceilings (FUN_8002B57C)");
+    q[0] = cand[0] - 0x2580;
+    q[2] = cand[2] - 0x2580;
+    q[3] = cand[0] + 0x2580;
+    q[5] = cand[2] + 0x2580;
+    q[4] = cand[1] + (tall ? 0x33f40 : idiv(h * 5, 4));
+    // FUN_8003D040: the lowest bottom of the class 0, 1 and 5 cells
+    let n = 0, low = 0x7fffffff;
+    for (const l of this.leaves) {
+      const k = cls(l.v);
+      if ((k === 0 || k === 1 || k === 5) && WorldCollision.touches(l, q)) {
+        n++;
+        if (l.y0 < low) low = l.y0;
+      }
+    }
+    let world = n ? low : NONE;
+    const zone = ram.r32(obj + 0x18);
+    if (zone && this.zoneFlags(zone) & 0x20000 && !this.zoneAt([cand[0], q[4], cand[2]])) {
+      const b = this.zoneBox(zone);
+      if (b[1] + b[4] < q[4]) world = b[1] + b[4];
+    }
+    if (world !== NONE) ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x80);
+    if (!swim && world > cand[1] + h) world = NONE;
+    return world;
+  }
+
+  /** FUN_8001E5FC: a moved toward b by step, landing on b once within it. */
+  private static approach(a: number, b: number, step: number): number {
+    const d = b - a;
+    if (step > 0 && Math.abs(d) < step) return b;
+    return a + (d < 1 ? -step : step);
+  }
+
+  private ceilingStep(obj: number, cur: number[], cand: number[]): void {
+    const ram = this.rt.ram;
+    const data = ram.r32(obj + 8);
+    let stuck = (ram.r32(obj + 0xa8) & 0x100000) !== 0;
+    for (let i = 0; i < 8 && stuck; i++) stuck = (ram.r32(data + 0x4c + 4 * i) & 0x100000) !== 0;
+    stuck = stuck && !(ram.r32(obj + 0x100) & 0x40000000);
+    const c = this.ceilingScan(obj, cand, stuck);
+    const swim = ram.r32(obj + 0x100) & 0x40;
+    const h = this.height(obj);
+    if (c !== NONE && c - 1 < cand[1] + h && !(ram.r32(obj + 0xa8) & 1)) {
+      let y = c - h - 1;
+      if (!swim) {
+        if (cur[1] < cand[1]) y = y < cur[1] ? cur[1] : y;
+        else y = y < cand[1] ? cand[1] : y;
+        cand[1] = y;
+      } else {
+        if (cand[1] < y) y = cand[1];
+        cand[1] = WorldCollision.approach(cur[1], y, 20000);
+      }
+      ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x80);
+      if (ram.r32(obj + 0x88) > 0) ram.w32(obj + 0x88, 0);
+      return;
+    }
+    if (swim) {
+      if (c === NONE) cand[1] = cur[1];
+      else {
+        cand[1] = WorldCollision.approach(cur[1], c - h - 1, 20000);
+        const argv = this.rt.scratch(1);
+        this.rt.sendEvent(0, obj, 0x3300, 1, argv);
+        this.rt.releaseScratch(1);
+      }
+    }
+  }
+
+  // ---- the zone (8002BF58) ----
+
+  private zoneCheck(obj: number, cand: number[]): void {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const found = this.zoneAt(cand);
+    if (found) {
+      ram.w32(obj + 0x18, found);
+      return;
+    }
+    const zone = ram.r32(obj + 0x18);
+    if (!zone) return;
+    const bottom = this.zoneBox(zone)[1] - ram.r32(ram.r32(obj + 8) + 0x34);
+    if (cand[1] >= bottom) return;
+    if (this.zoneFlags(zone) & 2 && ram.r32(obj + 0x108) !== 2) {
+      const level = ram.r32(ram.r32(0x8006759c | 0) + 8);
+      let event = 0x900, arg = 0x6400;
+      if ((level === 0x19 || level === 0x20 || level === 0x21) && !(this.currentZoneFlags() & 0x800)) {
+        event = 0x2100;
+        arg = ram.r32(C.waterLevel);
+      }
+      const argv = rt.scratch(1);
+      ram.w32(argv, arg);
+      rt.sendEvent(0, obj, event, 1, argv);
+      rt.releaseScratch(1);
+      return;
+    }
+    cand[1] = bottom;
+    ram.w32(obj + 0x114, ram.r32(obj + 0x88));
+    ram.w32(obj + 0x88, 0);
+    ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 1);
+    ram.w32(obj + 0x110, ram.r32(0x8006cb64 | 0));
+  }
+
+  // ---- a sub-step (8002C0F0) and the move (80029D0C, 80029884) ----
+
+  private moveStep(obj: number, cur: number[], s: number[]): number[] {
+    const ram = this.rt.ram;
+    const cand = [cur[0] + s[0], cur[1] + s[1], cur[2] + s[2]];
+    this.floorStep(obj, cur, cand);
+    this.wallsStep(cur, obj);
+    const tx = cellTrunc(cand[0] - cur[0]) + 16;
+    const tz = cellTrunc(cand[2] - cur[2]) + 16;
+    const r = this.resolveWalls(cur, tx, tz, obj, 0);
+    // sideways moves snap to the wall map's cells
+    cand[0] = r ? (r[0] - 16) * CELL + cur[0] : cur[0];
+    cand[2] = r ? (r[1] - 16) * CELL + cur[2] : cur[2];
+    if ((tx !== 16 || tz !== 16) && r && r[0] === tx && r[1] === tz) ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x100);
+    this.ceilingStep(obj, cur, cand);
+    this.zoneCheck(obj, cand);
+    return cand;
+  }
+
+  /** object_world_collide? (80029884): moves the object by `move` (this frame's step) through the world. */
+  collide(obj: number, move: number[]): void {
+    const rt = this.rt;
+    const ram = rt.ram;
+    ram.w32(ram.r32(obj + 8) + 0x48, 0);
+    const level = ram.r32(ram.r32(0x8006759c | 0) + 8);
+    const tallSteps = level === 0x17 || level === 0x1d || level === 0x22 || level === 0x25;
+    this.stepHeight = tallSteps && ram.r32(obj + 0x100) & 0x20000000 ? 0x27ac4 : 0xf424;
+    ram.w32(C.stepHeight, this.stepHeight);
+    const pos = [0x60, 0x64, 0x68].map((o) => ram.r32(obj + o));
+    const d = [...move];
+    if (ram.r32(C.stuck) && [0, 1, 2].every((a) => Math.abs(ram.r32(C.stuckMove + 4 * a) - move[a]) < 10)) d[0] = d[2] = 0;
+    // FUN_80029D0C
+    const pathFlags = ram.r32(C.pathFlags);
+    if (ram.r32(0x8006cb94 | 0) & 0x4000000 && pathFlags & 0x20000) rt.count("collision: path grid slide (FUN_8002E884)");
+    const n = Math.max(idiv(Math.abs(d[0]), 0x6400), idiv(Math.abs(d[1]), 0x25800), idiv(Math.abs(d[2]), 0x6400)) + 1;
+    let cur = pos;
+    const done = [0, 0, 0];
+    for (let i = 1; i <= n; i++) {
+      const f = idiv(i << 8, n);
+      const s = [0, 1, 2].map((a) => {
+        const t = Math.imul(d[a], f) >> 8;
+        const step = t - done[a];
+        done[a] = t;
+        return step;
+      });
+      if (s[0] | s[1] | s[2]) cur = this.moveStep(obj, cur, s);
+    }
+    const still = [0, 1, 2].every((a) => Math.abs(pos[a] - cur[a]) < 2);
+    if (!ram.r32(C.stuck) && (move[0] || move[2]) && still) {
+      for (let a = 0; a < 3; a++) ram.w32(C.stuckMove + 4 * a, move[a]);
+      ram.w32(C.stuck, 1);
+    } else ram.w32(C.stuck, 0);
+    for (let a = 0; a < 3; a++) ram.w32(obj + 0x60 + 4 * a, cur[a]);
+    if (!(ram.r32(obj + 0xa8) & 0x400)) return;
+    // the event a cell left at +0x11C
+    const event = ram.r32(obj + 0x11c) >>> 0;
+    if (event > 0x3ffff) {
+      rt.count("collision: queue request for trigger codes 29-38 (FUN_80025FDC)");
+      return;
+    }
+    let arg = 0x6400;
+    if (event === 0x3000 || event === 0x3100) {
+      rt.broadcast(0, event, 0, 0, 0);
+      return;
+    }
+    if (event === 0x900 && ram.r32(obj + 0xa8) & 1) return;
+    if (event === 0x1f00 && this.solidFloor) return;
+    if (event === 0x4200) {
+      if (ram.r32(C.waterLevel) - 0x19000 <= ram.r32(obj + 0x64)) return;
+      ram.w32(obj + 0x11c, 0x2100);
+      arg = ram.r32(C.waterLevel);
+    }
+    const argv = rt.scratch(1);
+    ram.w32(argv, arg);
+    rt.sendEvent(0, obj, ram.r32(obj + 0x11c), 1, argv);
+    rt.releaseScratch(1);
+  }
+}
+
+export { CTX as COLLISION_CONTEXT };

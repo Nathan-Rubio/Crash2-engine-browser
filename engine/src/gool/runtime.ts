@@ -7,7 +7,7 @@
 // Function names and addresses follow CRASH2_RE_NOTES.md ("Game loop", "GOOL format"); each port names its source.
 // What needs the world (collision, physics, sound, rendering, pad input) is not ported yet: those calls keep the
 // original handler's stack and operand effects, do nothing else, and are counted in `missing`.
-import { NULL_EID, type Nsf } from "../nsf.ts";
+import { NULL_EID, entryName, type Nsf } from "../nsf.ts";
 import { headerOffset, expectedSize } from "../nsd.ts";
 import { Ram, SCRATCHPAD } from "../ram.ts";
 import { ObjectPhysics } from "./physics.ts";
@@ -929,7 +929,17 @@ export class GoolRuntime {
   // ---- the interpreter (gool_interpret 8003A014) ----
   private fault(msg: string): never {
     const e = this.entryOf(this.s0);
-    throw new GoolFault(`${msg} (object entry ${(e >>> 0).toString(16)}, pc ${(this.s5 >>> 0).toString(16)})`);
+    // the word offset in the code item (item 1) of the entry that holds the pc, as the GOOL listings number it
+    let at = "";
+    for (const f of [0x10, 0x14]) {
+      const entry = this.ram.r32(this.s0 + f);
+      const code = entry ? this.ram.r32(entry + 0x14) : 0;
+      if (code && this.s5 >= code && this.s5 < code + 0x10000) {
+        at = `, ${entryName(this.ram.r32(entry + 4))} @${((this.s5 - code) >> 2).toString(16)}`;
+        break;
+      }
+    }
+    throw new GoolFault(`${msg} (object entry ${(e >>> 0).toString(16)}, pc ${(this.s5 >>> 0).toString(16)}${at}, state ${this.ram.r32(this.s0 + 0x1c)})`);
   }
 
   /** gool_operand_get 80039E80. */

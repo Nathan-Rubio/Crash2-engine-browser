@@ -2,6 +2,7 @@ import { AudioOutput } from "./audio/output.ts";
 import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.ts";
 import { LEVEL_NAMES } from "./levels.ts";
 import { GameCamera, readZones } from "./gamecamera.ts";
+import { Player } from "./player.ts";
 import { Trig } from "./trig.ts";
 import { CardDriver } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
@@ -38,6 +39,8 @@ let scripts: {
 } | null = null;
 /** The game's sine and arctangent tables from SCUS_941.54; without the program file only the free camera works. */
 let trig: Trig | null = null;
+/** The game's program file (SCUS_941.54), for running Crash himself in the view. */
+let program: Uint8Array | null = null;
 /** Sound effects and music; the browser lets them start at the first click or key press. */
 const audio = new AudioOutput();
 
@@ -182,12 +185,18 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
     camera = new GameCamera(readZones(nsf), trig, levelId(nsd));
     if (!camera.start(spawn.zone, spawn.path)) camera = null;
   }
-  view.load({ worlds, pages, start, camera });
+  let player: Player | null = null;
+  if (camera && program) {
+    player = new Player(nsf, nsd, program);
+    if (!player.alive) player = null;
+  }
+  view.load({ worlds, pages, start, camera, player });
   view.textured = $<HTMLInputElement>("textured").checked;
   setCamera(camera ? cameraChoice : "free");
   return `${worlds.size - skies} worlds and ${skies} sky domes, ${polygons} polygons` +
     (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "") +
-    (camera ? "" : trig ? "; no camera path at the start" : "; give SCUS_941.54 too for the game camera");
+    (camera ? "" : trig ? "; no camera path at the start" : "; give SCUS_941.54 too for the game camera") +
+    (camera && !player ? "; no player entity, the white box stands in for Crash" : "");
 }
 
 /** Marks the level's button and shows it; `note` goes after the status line once it is loaded. */
@@ -258,9 +267,10 @@ async function showLevel(level: LevelFiles, note = ""): Promise<void> {
 async function showFiles(files: File[]): Promise<void> {
   const mine = ++request;
   const exe = files.find((f) => f.name.toUpperCase() === "SCUS_941.54");
-  const tables = exe ? new Trig(await bytes(exe)) : null;
+  const exeData = exe ? await bytes(exe) : null;
   if (mine !== request) return;
-  trig = tables;
+  trig = exeData ? new Trig(exeData) : null;
+  program = exeData;
   const levels = findLevels(files);
   detail.replaceChildren();
   found = levels.map((level) => {
@@ -365,6 +375,11 @@ $("sound").addEventListener("change", (e) => {
 $("reset").addEventListener("click", () => view?.toStart());
 /** The camera picked in the menu (or with C); levels without the game camera show the free one. */
 let cameraChoice: CameraMode = "game";
+const HELP_CRASH: Record<CameraMode, string> = {
+  game: "Click the view, then arrows or WASD to move Crash, Space to jump, J to spin; C changes camera",
+  orbit: "Click the view, then arrows or WASD to move Crash, Space to jump, drag to turn; C changes camera",
+  free: "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed (Crash waits); C changes camera",
+};
 const HELP: Record<CameraMode, string> = {
   game: "Click the view, then WASD to move the white box (Crash's stand-in), Q/E down/up, Shift faster; C changes camera",
   orbit: "Click the view, then WASD to move the white box, Q/E down/up, drag to turn; C changes camera",
@@ -377,7 +392,7 @@ function setCamera(mode: CameraMode): void {
   view?.setCameraMode(mode);
   const actual = view?.cameraMode ?? "free";
   select.value = actual;
-  $("help").textContent = HELP[actual];
+  $("help").textContent = (view?.hasPlayer() ? HELP_CRASH : HELP)[actual];
 }
 $<HTMLSelectElement>("camera").addEventListener("change", (e) => {
   cameraChoice = (e.target as HTMLSelectElement).value as CameraMode;
@@ -385,5 +400,13 @@ $<HTMLSelectElement>("camera").addEventListener("change", (e) => {
   $("view").focus();
 });
 setCamera("free");
+// Crash's state under the view, a few times a second
+const crashLine = document.createElement("span");
+crashLine.id = "crash";
+$("help").after(crashLine);
+setInterval(() => {
+  const info = view?.playerInfo() ?? "";
+  crashLine.textContent = info ? ` · ${info}` : "";
+}, 250);
 // Not in the Crash 2 view yet: the zone effects and the objects
 for (const id of ["effects", "objects"]) $<HTMLInputElement>(id).disabled = true;

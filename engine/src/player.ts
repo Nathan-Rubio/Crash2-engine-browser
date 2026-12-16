@@ -1,0 +1,109 @@
+// Crash himself on the developer page: the level's GOOL runtime (gool/runtime.ts) with the player spawned from his
+// entity and the entities of his starting zone, stepped once per game frame with the pad held from the keyboard. Each
+// frame the game camera's zone becomes g_currentZone (800608CC: the camera keeps it in the game, and collision works
+// from its neighbours) and its path yaw becomes 80060914 (the pad steers relative to it), as main_loop has them.
+// Not done yet: the spawn queue (8001A23C: entities spawn and go as zones come near; here only the start zone and its
+// neighbours spawn, once), drawing objects (the view shows a box where Crash is).
+import type { Nsf } from "./nsf.ts";
+import { G, GoolRuntime } from "./gool/runtime.ts";
+
+/** The pad's held-word bits (pad_update 800158E0). */
+export const PAD = {
+  up: 0x1000, right: 0x2000, down: 0x4000, left: 0x8000,
+  cross: 0x40, square: 0x80, circle: 0x20, triangle: 0x10,
+  l1: 0x04, r1: 0x08, l2: 0x01, r2: 0x02, start: 0x0800, select: 0x0100,
+};
+
+export class Player {
+  private readonly nsf: Nsf;
+  private readonly nsd: Uint8Array;
+  private readonly exe: Uint8Array;
+  private rt!: GoolRuntime;
+  private obj = 0;
+  private zones = new Map<number, number>();
+
+  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array) {
+    this.nsf = nsf;
+    this.nsd = nsd;
+    this.exe = exe;
+    this.restart();
+  }
+
+  /** Whether the level has a player entity (the title and some special levels have other player objects). */
+  get alive(): boolean {
+    return this.obj !== 0 && this.rt.ram.r32(G.player) === this.obj && this.rt.ram.r32(this.obj + 4) === 3;
+  }
+
+  /** A fresh runtime: Crash from his entity (the first zone that has it), then his zone's entities. */
+  restart(): void {
+    const rt = new GoolRuntime(this.nsf, this.nsd, this.exe);
+    const ram = rt.ram;
+    this.rt = rt;
+    this.obj = 0;
+    this.zones.clear();
+    const entities = (z: number) => ram.r32(ram.r32(z + 0x10) + 0x18c);
+    let start = 0;
+    for (const e of this.nsf.entries.values()) {
+      if (e.type !== 7) continue;
+      const z = this.zone(e.eid);
+      for (let n = 0; n < entities(z) && !this.obj; n++) {
+        const r = rt.spawnEntity(z, n);
+        if (r < -0xfe && r === ram.r32(G.player)) {
+          this.obj = r;
+          start = z;
+        } else if (r < -0xfe) rt.kill(r, false);
+      }
+      if (this.obj) break;
+    }
+    if (!start) return;
+    ram.w32(G.currentZone, start);
+    // the start zone and its neighbours (header +0x194, the first 8), which the game's spawn queue (8001A23C) draws from
+    const near = [start];
+    const h = ram.r32(start + 0x10);
+    for (let i = 0; i < Math.min(8, ram.r32(h + 0x190)); i++) {
+      const z = rt.resolve(h + 0x194 + 4 * i);
+      if (z < -0xff && !near.includes(z)) near.push(z);
+    }
+    for (const z of near) for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
+  }
+
+  private zone(eid: number): number {
+    let z = this.zones.get(eid);
+    if (z === undefined) {
+      z = this.rt.zone(eid);
+      this.zones.set(eid, z);
+    }
+    return z;
+  }
+
+  /** One game frame: the pad, the camera's zone and yaw, then every object (gool_update_all). */
+  frame(held: number, zoneEid: number | null, steerYaw: number): void {
+    if (!this.obj) return;
+    const rt = this.rt;
+    if (zoneEid !== null) rt.ram.w32(G.currentZone, this.zone(zoneEid));
+    rt.ram.w32(0x80060914 | 0, steerYaw);
+    rt.physics.setPad(held);
+    rt.frame();
+  }
+
+  /** Crash's position (x.8) and his box from the animation frame (data block +0x30..+0x44, relative). */
+  position(): number[] {
+    const ram = this.rt.ram;
+    return [0x60, 0x64, 0x68].map((o) => ram.r32(this.obj + o));
+  }
+  box(): number[] {
+    const ram = this.rt.ram;
+    const data = ram.r32(this.obj + 8);
+    return [0x30, 0x34, 0x38, 0x3c, 0x40, 0x44].map((o) => ram.r32(data + o));
+  }
+
+  /** A line for the status bar: Crash's state, position, and whether he stands on something. */
+  info(): string {
+    if (!this.obj) return "no player entity";
+    const ram = this.rt.ram;
+    const p = this.position().map((v) => v >> 8);
+    const flags = ram.r32(this.obj + 0xa8);
+    const faults = this.rt.faults.length ? `, ${this.rt.faults.length} script faults` : "";
+    return `Crash: state ${ram.r32(this.obj + 0x1c)}, at ${p.join(", ")}${flags & 1 ? ", on the ground" : ""}${this.alive ? "" : " (gone)"}${faults}`;
+  }
+}

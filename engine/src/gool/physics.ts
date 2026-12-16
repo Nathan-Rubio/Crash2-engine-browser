@@ -1,11 +1,11 @@
 // Crash 2's per-frame object physics and effects, ported from SCUS_941.54 (see CRASH2_RE_NOTES.md, "Object physics"):
 // gool_object_effect (8001BFDC), gool_object_physics (8001D63C) with the player's steering (8001D2C4), the turning
 // helpers (8001E3DC, 8001E544), the animation frame and player box (8001A4A4, 8001A90C), the rotation helpers
-// (8001E780 / 8001E8E4, 8001EAD8) and the pad routine's D-pad part (800158E0).
-// Not ported yet (counted, as the runtime counts its other stubs): world collision (object_world_collide? 80029884
-// with FUN_8002CAB8) — objects that move with collision (+0xAC & 8) stay where they are; registering objects that can
-// be touched (FUN_8002C324); the drawing matrices (gool_object_transform 8001AA80); the analog stick.
+// (8001E780 / 8001E8E4, 8001EAD8) and the pad routine's D-pad part (800158E0). World collision is collision.ts.
+// Not ported yet (counted, as the runtime counts its other stubs): registering objects that can be touched
+// (FUN_8002C324); the drawing matrices (gool_object_transform 8001AA80); the analog stick.
 import type { GoolRuntime } from "./runtime.ts";
+import { WorldCollision } from "./collision.ts";
 
 /** Addresses this code reads and writes. */
 export const P = {
@@ -36,9 +36,12 @@ const clampAbs = (v: number, lim: number) => (v < lim ? (v < -lim ? -lim : v) : 
 
 export class ObjectPhysics {
   private readonly rt: GoolRuntime;
+  /** object_world_collide? (80029884) and what it calls. */
+  readonly collision: WorldCollision;
 
   constructor(rt: GoolRuntime) {
     this.rt = rt;
+    this.collision = new WorldCollision(rt);
     const ram = rt.ram;
     // the frame context gool_object_physics reads dt from (the game's previous frame; 0x22 at 30 frames a second)
     const frame = ram.alloc(0x40);
@@ -260,8 +263,9 @@ export class ObjectPhysics {
         w(0x68, r(0x68) + step[2]);
       } else {
         w(0x11c, 0xff);
-        // object_world_collide?(obj, step, 80067FE4) moves the object through the world: not ported yet
-        rt.count("world collision (object_world_collide? 80029884)");
+        // FUN_8002CAB8 points the wall map at the scratchpad and gool_scratchpad_setup puts GOOL's values back
+        // afterwards; the port keeps its wall map outside RAM, so neither is needed
+        this.collision.collide(obj, step);
         if (entryFlags & 0x2000000 && !(r(0xa8) & 1) && entryFlags & 1) w(0xa8, r(0xa8) | 0x2000000);
         if (r(0xa8) & 0x40000) {
           ram.w32(P.collidePos, r(0x60));

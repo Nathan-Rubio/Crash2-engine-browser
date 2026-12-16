@@ -1,128 +1,141 @@
-// Checks world collision without a browser: node test/collision.ts <extracted folder> [level hex ids...]
-// Per level, drops a probe object (gravity + move_with_collision, like Crash) at Crash's start entity, then walks it
-// in four directions (walking off a ledge is fine: the levels are narrow). Two independent code paths are compared:
-// the probe must land where the octree ground query (opcode 0x8E sub 1) says the floor is (give or take the floor
-// averaging over the footprint), and must never drop through a floor cell while walking.
+// World collision (src/gool/collision.ts) on every level:  node test/collision.ts <extracted folder> [level hex ids...]
+// Spawns the player and the entities of its zone, then drives Crash with the pad for 600 frames: up, right, down and
+// left for 150 frames each, pressing cross for 8 frames out of every 40 (jumps). g_currentZone follows the zone the
+// collision gives Crash (+0x18), as the camera makes it follow him in the game. Checks:
+// - no script faults;
+// - Crash (WillC) lands on a floor (+0xA8 & 1) at least once, where the zones have any collision cell in the column
+//   of his start (in levels 02, 07, 09 and 1C they have none: the start is placed some other way, not ported);
+// - his position stays a number.
+// (Crash standing a little inside a cell is normal: the floor is the average top of the cells under him, FUN_8002B164.)
+// The start zone's neighbours (header +0x194) spawn their entities too, as the game's spawn queue (8001A23C) does.
+// Prints per level how far he got, how often he was on the ground, how many zones he went through, and how many frames
+// a wall stopped him (+0xA8 & 0x100000).
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { readExe } from "../src/exe.ts";
-import { goolMap, startPath, startZone } from "../src/nsd.ts";
-import { loadNsf } from "../src/nsf.ts";
-import { computedTrig, Gool } from "../src/vm.ts";
+import { entryName, loadNsf } from "../src/nsf.ts";
+import { G, GoolRuntime } from "../src/gool/runtime.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
-const files = new Map<string, string>();
+if (!dir) {
+  console.log("usage: node test/collision.ts <extracted folder> [level hex ids...]");
+  process.exit(2);
+}
+const exe = new Uint8Array(readFileSync(join(dir, "SCUS_941.54")));
+const files: string[] = [];
 const walk = (d: string) => {
   for (const e of readdirSync(d, { withFileTypes: true })) {
     if (e.isDirectory()) walk(join(d, e.name));
-    else files.set(e.name.toUpperCase(), join(d, e.name));
+    else if (/^S0+[0-9A-F]+\.NSF$/i.test(e.name)) files.push(join(d, e.name));
   }
 };
 walk(dir);
-const exe = files.get("SCUS_949.00");
-const trig = exe ? readExe(readFileSync(exe)) : computedTrig();
-const ids = [...files.keys()].flatMap((n) => /^S0*([0-9A-F]+)\.NSF$/.exec(n)?.[1] ?? []).filter((id) => !wanted.length || wanted.includes(id.padStart(2, "0")));
+files.sort();
 
-const ZONE = 0x28, BOX = 0x08, POS = 0x80, VEL = 0xa4, FLAGS = 0xc8;
-const DT = 34;
-const perFrame = (v: number) => Math.trunc((v * DT) / 1024);
-
-let healthy = 0, tested = 0;
-for (const id of ids.sort()) {
-  const name = `S${id.padStart(7, "0")}`;
-  const nsf = loadNsf(readFileSync(files.get(`${name}.NSF`)!));
-  const nsd = readFileSync(files.get(`${name}.NSD`)!);
+const FRAMES = 600;
+let problems = 0;
+const bad = (what: string) => {
+  problems++;
+  if (problems <= 40) console.log("PROBLEM " + what);
+};
+const missing = new Map<string, number>();
+/**
+ * Script faults that are known and not from world collision. Level 03 (Tiny): Taz3C's event 3 handler (@182) picks a
+ * random platform (entities 100-108, TazOC) until it finds one in state 1 (state flag 8); event 3 comes while the
+ * platforms are still rising in state 4, so the loop never ends. Who sends event 3 there depends on object-to-object
+ * collision (opcode 0x43, object touch registration), which is not ported.
+ */
+const KNOWN: Record<string, RegExp> = { "03": /runaway GOOL loop .*Taz3C @18[5-9a-f]/ };
+for (const f of files) {
+  const id = /S0*([0-9A-F]+)\.NSF$/i.exec(f)![1].toUpperCase().padStart(2, "0");
+  if (wanted.length && !wanted.map((w) => w.toUpperCase()).includes(id)) continue;
+  const nsf = loadNsf(new Uint8Array(readFileSync(f)));
+  const rt = new GoolRuntime(nsf, new Uint8Array(readFileSync(f.replace(/NSF$/i, "NSD"))), exe);
+  const ram = rt.ram;
   const zones = [...nsf.entries.values()].filter((e) => e.type === 7).map((e) => e.eid);
-  const vm = new Gool(nsf, parseInt(id, 16), goolMap(nsd), zones, startZone(nsd), trig, startPath(nsd));
-  const ram = vm.ram;
-  // Crash's start: the entity of GOOL type 0
-  let start: number[] | null = null;
-  let zone = 0;
+  const entities = (z: number) => ram.r32(ram.r32(z + 0x10) + 0x18c);
+  let player = 0, start = 0;
   for (const eid of zones) {
-    const z = ram.entry(eid);
-    const h = ram.r32(z + 0x10);
-    const c = ram.r32(z + 0x14);
-    for (let i = 0; i < ram.r32(h + 0x20c) && !start; i++) {
-      const e = ram.r32(z + 0x10 + 4 * (i + ram.r32(h + 0x204) + ram.r32(h + 0x208)));
-      if (ram.u8at(e + 6) !== 3 || ram.u8at(e + 0x12) !== 0) continue;
-      start = [0, 1, 2].map((a) => (ram.r32(c + 4 * a) + 4 * ram.s16(e + 0x14 + 2 * a)) << 8);
-      zone = z;
+    const z = rt.zone(eid);
+    for (let n = 0; n < entities(z) && !player; n++) {
+      const r = rt.spawnEntity(z, n);
+      if (r < -0xfe && r === ram.r32(G.player)) {
+        player = r;
+        start = z;
+      } else if (r < -0xfe) rt.kill(r, false);
     }
+    if (player) break;
   }
-  if (!start) {
-    console.log(`${id.padStart(2, "0")}: no start entity`);
+  if (!player) {
+    console.log(`${id}: no player`);
     continue;
   }
-  tested++;
-  const obj = ram.alloc(0x25c);
-  ram.w32(obj, 1);
-  ram.w32(obj + BOX + 4, 0); // box min y
-  let through = 0;
-  const frame = (vx: number, vz: number) => {
-    const before = pos();
-    ram.w32(obj + VEL, vx);
-    ram.w32(obj + VEL + 8, vz);
-    ram.w32(obj + FLAGS, ram.r32(obj + FLAGS) & 0xffcaa07e);
-    vm.world.move(obj, [perFrame(vx), perFrame(ram.r32(obj + VEL + 4)), perFrame(vz)]);
-    ram.w32(obj + VEL + 4, Math.max(ram.r32(obj + VEL + 4) - DT * 4000, -0x2ee000));
-    const after = pos();
-    if (after[1] < before[1]) {
-      const p = [after[0], before[1] + 1, after[2]];
-      const cell = vm.world.groundBelow(obj, p);
-      // Not counted, as the game does the same: walk-through trigger cells on class 2, and standing on the average
-      // height of several cells (grounded).
-      const trigger = (cell & 0xe) >> 1 === 2 && (cell & 0x3f0) >> 4 >= 1 && (cell & 0x3f0) >> 4 <= 0x26;
-      const grounded = ram.r32(obj + FLAGS) & 1;
-      if (cell && !trigger && !grounded && p[1] > after[1] + 0x100 && p[1] <= before[1] + 1) {
-        through++;
-        if (process.env.VERBOSE) {
-          console.log(`  through: class ${(cell & 0xe) >> 1} code ${(cell & 0x3f0) >> 4}, floor ${((p[1] - after[1]) / 256).toFixed(0)}u above, was ${((before[1] - p[1]) / 256).toFixed(0)}u above it, flags ${ram.r32(obj + FLAGS).toString(16)}`);
-        }
-      }
-    }
-  };
-  function pos() {
-    return [0, 1, 2].map((a) => ram.r32(obj + POS + 4 * a));
+  const name = entryName(rt.entryOf(player));
+  ram.w32(G.currentZone, start);
+  // the start zone and its neighbours (header +0x194), as the game's spawn queue (8001A23C) draws from them
+  const near = [start];
+  const h = ram.r32(start + 0x10);
+  for (let i = 0; i < Math.min(8, ram.r32(h + 0x190)); i++) {
+    const z = rt.resolve(h + 0x194 + 4 * i);
+    if (z < -0xff && !near.includes(z)) near.push(z);
   }
-  const place = (p: number[]) => {
-    ram.w32(obj + ZONE, zone);
-    for (let a = 0; a < 3; a++) ram.w32(obj + POS + 4 * a, p[a]);
-    ram.w32(obj + VEL + 4, 0);
-  };
-  // drop from 0x20000 (two world units... x256) above the start
-  place([start[0], start[1] + 0x20000, start[2]]);
-  let below = [start[0], start[1] + 0x20000, start[2]];
-  let floorCell = vm.world.groundBelow(obj, below);
-  if (!floorCell) floorCell = vm.world.groundBelow(obj, (below = [start[0], start[1] + 0x100, start[2]])); // drop point above the zones
-  let landed = -1;
-  for (let f = 0; f < 90 && landed < 0; f++) {
-    frame(0, 0);
-    if (ram.r32(obj + FLAGS) & 1) landed = f;
+  for (const z of near) for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
+  const column = hasCells(nsf, ram.r32(player + 0x60), ram.r32(player + 0x68));
+  const pos = () => [0x60, 0x64, 0x68].map((o) => ram.r32(player + o));
+  const p0 = pos();
+  let landed = 0, blocked = 0, maxDist = 0;
+  const seen = new Set<number>();
+  for (let i = 0; i < FRAMES && ram.r32(G.player) === player && ram.r32(player + 4) === 3; i++) {
+    const dirBits = [0x1000, 0x2000, 0x4000, 0x8000][Math.floor(i / 150)];
+    rt.physics.setPad(dirBits | (i % 40 < 8 ? 0x40 : 0));
+    rt.frame();
+    if (ram.r32(G.player) !== player || ram.r32(player + 4) !== 3) break;
+    const zone = ram.r32(player + 0x18);
+    if (zone) ram.w32(G.currentZone, zone);
+    seen.add(zone);
+    const flags = ram.r32(player + 0xa8);
+    if (flags & 1) landed++;
+    if (flags & 0x100000) blocked++;
+    const p = pos();
+    if (p.some((v) => !Number.isFinite(v))) bad(`${id}: position ${p}`);
+    const d = Math.hypot(p[0] - p0[0], p[2] - p0[2]) / 256;
+    if (d > maxDist) maxDist = d;
   }
-  const rest = pos();
-  const dy = (rest[1] - start[1]) / 256;
-  const offFloor = floorCell ? (rest[1] - (below[1] + 1)) / 256 : NaN;
-  // walk 2 seconds each way at about Crash's running speed
-  const walks: string[] = [];
-  for (const [vx, vz] of [[0x3e800, 0], [-0x3e800, 0], [0, 0x3e800], [0, -0x3e800]]) {
-    place(rest);
-    for (let f = 0; f < 4; f++) frame(0, 0); // settle
-    const from = pos();
-    let grounded = 0, stuck = 0;
-    for (let f = 0; f < 60; f++) {
-      frame(vx, vz);
-      if (ram.r32(obj + FLAGS) & 1) grounded++;
-      if (ram.r32(obj + FLAGS) & 0x100000) stuck++;
-    }
-    const to = pos();
-    const moved = Math.hypot(to[0] - from[0], to[2] - from[2]) / 256;
-    walks.push(`${moved.toFixed(0)}u ${grounded}/60 ground${stuck ? ` stuck ${stuck}` : ""} dy ${((to[1] - from[1]) / 256).toFixed(0)}`);
-  }
-  const ok = landed >= 0 && Math.abs(offFloor) < 128 && through === 0;
-  if (ok) healthy++;
-  console.log(
-    `${id.padStart(2, "0")}: ${landed >= 0 ? `landed after ${landed + 1} frames, ${dy.toFixed(0)}u from the start, ${offFloor.toFixed(0)}u from the octree floor` : "never landed"}` +
-      `, ${through} pass-throughs | ${walks.join(" | ")}${ok ? "" : "  <-- check"}`,
-  );
+  if (name === "WillC" && !landed && column) bad(`${id}: Crash never landed`);
+  const faults = rt.faults.filter((f) => !KNOWN[id]?.test(String(f)));
+  if (faults.length) bad(`${id}: ${faults.length} script faults, first: ${faults[0]}`);
+  if (faults.length < rt.faults.length) console.log(`${id}: known script fault, not from collision: ${rt.faults[0]}`);
+  for (const [k, v] of rt.missing) missing.set(k, (missing.get(k) ?? 0) + v);
+  console.log(`${id}: player ${name}${column ? "" : " (no collision under the start)"}, ${landed} frames on the ground, went up to ${Math.round(maxDist)} from the start, through ${seen.size} zones, stuck ${blocked} frames`);
 }
-console.log(`${healthy}/${tested} levels: the probe lands on the octree floor and never passes through a floor cell`);
+console.log("\nnot ported yet (calls):");
+for (const [k, v] of [...missing].filter(([k]) => /collision|touch/.test(k)).sort((a, b) => b[1] - a[1])) console.log(`  ${v} x ${k}`);
+console.log(problems ? `${problems} problems` : "no problems");
+process.exit(problems ? 1 : 0);
+
+/** Does any zone of the level have a collision cell (an octree leaf that is not 0) in the column at x, z (x.8)? */
+function hasCells(nsf: ReturnType<typeof loadNsf>, x: number, z: number): boolean {
+  for (const e of nsf.entries.values()) {
+    if (e.type !== 7) continue;
+    const it = e.items[1];
+    const dv = new DataView(it.buffer, it.byteOffset, it.byteLength);
+    const box = [0, 4, 8, 12, 16, 20].map((k) => dv.getInt32(k, true) << 8);
+    const max = [0x1e, 0x20, 0x22].map((k) => dv.getInt16(k, true));
+    const walk = (child: number, depth: number, b: number[]): boolean => {
+      if (!(b[0] <= x && x < b[0] + b[3] && b[2] <= z && z < b[2] + b[5])) return false;
+      if (child === 0) return false;
+      if (child & 1) return true;
+      const split = max.map((m) => depth < m);
+      const half = [0, 1, 2].map((a) => (split[a] ? Math.trunc(b[a + 3] / 2) : b[a + 3]));
+      let i = 0;
+      for (let ix = 0; ix < (split[0] ? 2 : 1); ix++)
+        for (let iy = 0; iy < (split[1] ? 2 : 1); iy++)
+          for (let iz = 0; iz < (split[2] ? 2 : 1); iz++) {
+            const c = dv.getUint16(child + 2 * i++, true);
+            if (walk(c, depth + 1, [b[0] + ix * half[0], b[1] + iy * half[1], b[2] + iz * half[2], ...half])) return true;
+          }
+      return false;
+    };
+    if (walk(dv.getUint16(0x1c, true), 0, box)) return true;
+  }
+  return false;
+}
