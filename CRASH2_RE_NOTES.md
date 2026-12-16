@@ -33,8 +33,11 @@ textured, with animated and distance-picked textures, from a free camera.
 Game camera ported (section "Zones and the game camera"; `engine/src/gamecamera.ts`, `trig.ts`, run on every level by
 `engine/test/camera.ts`): the developer page's game camera follows a stand-in for Crash along the camera paths, draws
 only the current zone's worlds and clears to the zone's background; orbit and free cameras as in Crash 1 (C cycles).
-Next: the stubbed object parts (physics, collision, input) so Crash himself drives the camera; fog and the zone
-render modes; camera modes 4, 8, 10 and the special follow modes.
+Object physics ported (section "Object physics"; `engine/src/gool/physics.ts`, checked on every level by
+`engine/test/physics.ts`): gool_object_effect, gool_object_physics (all but world collision and touch registration)
+and the pad's D-pad part. Particles fly, boxes fall to their floors, enemies turn.
+Next: world collision (object_world_collide? 80029884) so Crash lands and walks, then drawing objects; fog and the
+zone render modes; camera modes 4, 8, 10 and the special follow modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -75,6 +78,15 @@ render modes; camera modes 4, 8, 10 and the special follow modes.
 | 80025D18 | camera_bounds_check | properties 0x1E2-0x1E4, posts message 0 |
 | 80026334 | camera_gates | property 0x1A8 records, handlers at 80010468 |
 | 80031340 / 800312F0 | angles_toward / angle_approach | yaw/pitch toward a vector; angle step with a cap |
+| 8001BFDC | gool_object_effect | timed effects (+0x108/+0x10C) and the light colours (+0x20..+0x3E) |
+| 8001D63C | gool_object_physics | see "Object physics" |
+| 8001D2C4 | player_steer_velocity | the pad pushes the player's velocity, camera-relative |
+| 8001E3DC / 8001E544 | angle_turn_toward / angle_turn_signed | turning helpers (flags +0xA8 0x800 arrived, 8 direction) |
+| 8001A4A4 / 8001A90C | gool_object_frame_model / anim_frame_items | current frame, model, player box |
+| 8001E780 / 8001E8E4 | mat_from_angles / transform_local_point | Ry(z)·Rx(x)·Ry(y−z)·scale; origin + M·point |
+| 8001EAD8 | vec_camera_to_world | opcode 0x2E |
+| 800158E0 | pad_update | pad records at 80069920 |
+| 800310EC | vec_outside_box | sets +0xA8 0x8000 when outside |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
 ## Sources
@@ -387,8 +399,9 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 `jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
 return handler runs, as at 8003AADC.
 
-**Not ported yet (kept to their stack effects; the test counts each call):** object effect 8001BFDC and physics
-8001D63C (every frame), player input and camera FUN_800158E0, sound (ops 0x41, 0x42, voice release in kill), world
+**Not ported yet (kept to their stack effects; the test counts each call):** world collision inside
+gool_object_physics (80029884) and touch registration (8002C324), the drawing matrices (gool_object_transform
+8001AA80), the analog stick and demo playback in pad_update 800158E0, sound (ops 0x41, 0x42, voice release in kill), world
 collision (op 0x43 sub-ops 1-6, misc 14, event selectors 1-5), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600), the
 request queue 0x48 (FUN_80025FDC), op 0x2E (FUN_8001EAD8), zone lookup misc 9 (FUN_80027DEC), misc 10 (jump table
@@ -453,6 +466,62 @@ entities), 0x118 (30), 0x277 (282), 0x288 (179), 0x28B (36), 0xF2 (58), 0x28C, 0
 overlaps), every entity has a type that is a GOOL map slot holding a GOOL entry. Entity IDs are unique per level,
 except two IDs in level 25 that appear in two zones each. In the browser, level 11's `obj_willy` lands on spawn
 record 0 (x 69600, y 4612, z 180599 vs the spawn's 69600, 4612.4, 180600).
+
+## Object physics (checked 2026-12-15 in Ghidra; ported in `engine/src/gool/physics.ts`, checked on all 38 levels by `engine/test/physics.ts`)
+
+gool_object_update (8001C718) calls, for the player first, `pad_update` (800158E0); then, after the trans and code
+blocks, `gool_object_effect` (8001BFDC) and `gool_object_physics(obj, prev, matrices)` (8001D63C), where `prev` is
+the position and rotation saved before the code ran (only when `+0xAC & 0x10`). Per-second rates become per-frame
+steps as `rate · dt / 1024` (toward zero), dt = `g_prevFrame` (80063450) +0x14 clamped to 0x66 (0x22 here).
+
+**gool_object_physics**, in order:
+1. The player (+0xA8 & 0x2000000, or +0x100 & 0x4000000, or within 11 frames of +0x16C unless +0x100 & 0xA08000):
+   `player_steer_velocity` (8001D2C4) with table 8005B88C (also stored at 8005F1EC): the pad's direction, turned by
+   vec_camera_to_world, adds to vx/vz; drag 199/256 (or table[2]); clamp ±table[1]; speed +0x104 from the distance
+   moved since last frame (8005F494). Other +0x100 states: vx/vz · 0xE6/256 and all three clamped to ±[8005B8B8].
+2. Others that walk with the pad (+0xAC & 0x80, `g_gameMode` 8006CBB4 = 0x100): a speed table by state (8005B7B0,
+   7C4, 7D8, 7EC, 800, 814, 828, 83C, 850, 864, 878, 8C8, 8DC: [0] acceleration, [1] top speed, [2] drag, [3]
+   deceleration, [4] turn rate); heading +0x94 toward the pad angle + 80060914 (the camera path's yaw); speed +0x104
+   up or down; vx = sin(h)·speed·magnitude, vz = cos(h)·...
+3. The player's position (8005F494) and a history of its +0xA8 flags in its data block (+0x4C..+0x68).
+4. +0xA8 cleared except 0xFACA207E (0xF8CA207E when standing and not +0x100 & 8).
+5. Turning: +0xAC & 1 y angle +0x70 toward the heading at rate +0x90 (`angle_turn_toward` 8001E3DC: the step shrinks
+   near the goal for +0xAC & 0x20000000; flag 0x800 arrived, 8 turning down); & 0x80000 the same with the signed
+   rate (8001E544); & 0x2000 x angle +0x6C toward +0x98 at +0x124.
+6. `gool_object_frame_model` (8001A4A4): data block +0x20 frame item, +0x24 next one, +0x28 model, +0x2C frame
+   number (anim_frame_items 8001A90C; anim +8 bit 0 = every other frame interpolated); the player's box at data
+   +0x30..+0x44 = (frame +0x1C..+0x24 offset + min +0x28.. / max +0x34..) >> 8 · scale >> 4. Then
+   gool_object_transform (8001AA80, drawing matrices by the table at 8005B650; not ported).
+7. +0x58 (the object it touches/stands on) is cleared unless the GOOL header's first word is 5.
+8. +0xAC & 0x40 moves: position += velocity · dt / 1024, or with +0xAC & 8 through **object_world_collide?
+   (80029884)** (not ported: those objects, Crash among them, stay put for now). & 0x8000: the floor +0xFC from the
+   entity path followed by position (entity_path_eval's projection branch, ported in runtime.ts; +0xA0 distance from
+   the path, signed by side; +0xD4 progress; +0xA8 0x200 when off it, which puts the object back). & 0x1000 clamps
+   the velocity to ±+0x98. & 0x4000 lands on +0xFC (+0xA8 |= 1, +0x110 = frame, +0x114 = landing speed).
+9. +0xAC & 0x200000: a platform carries what stands on it (+0x58): moved by its own motion, turned about it by its
+   rotation change (transform_local_point 8001E8E4).
+10. +0xAC & 0x20 gravity: vy −= 4000 · dt, not below −0x2EE000.
+11. +0xAC & 0x10 near the player (box 0x7D000 × 0xAF000 × 0x7D000, else +0xA8 |= 0x8000): FUN_8002C324 registers
+    it (each model part) for touching (not ported).
+
+**gool_object_effect**: +0x108 kinds: 2 pulse (light +0x24 from the game timer), 3 for 0x1C3 frames, 4 for 0x3C,
+5 for 0x25A (or until +0x100 & 0x20000000), 6/7 for 0x10 frames then +0xAC |= 0x80; others clear +0x24. Then the
+light colour (+0x26, +0x3A, +0x3E) from the strongest of three sources (+0x22/+0x2E, +0x20/+0x28, +0x24/+0x34).
+
+**pad_update (800158E0)**: pad records from 80069920 (count 8006991C), 0x4C bytes: +0 status (0 = connected), +1
+type ('S'/'s' analog: stick angle by atan2, magnitude; not ported), +2 buttons (active low, bytes swapped into the held
+word: 0x1000 up, 0x2000 right, 0x4000 down, 0x8000 left, 0x0100 select, 0x0800 start, 0x01 L2, 0x02 R2, 0x04 L1,
+0x08 R1, 0x10 triangle, 0x20 circle, 0x40 cross, 0x80 square). +0x24 pressed, +0x28 held, +0x2C/+0x30/+0x34 history,
++0x38 angle, +0x3C magnitude (0x100 full), +0x40 direction (0-7, 8 none). The D-pad picks direction, angle and
+magnitude from the table at 8005B440 (12 bytes per combination; up wins over down, left over right). The second pad
+is copied to 8006CD6C and cleared. **vec_camera_to_world (8001EAD8, opcode 0x2E)**: (Rz(−80060808) ·
+Ry(−80060914))ᵀ · v.
+
+**On the disc** (`test/physics.ts`, 30 frames per zone): particles (PartC) fly and fall; boxes (BoxsC) fall to their
+floors; Crash only gains falling speed (his movement is collision); about 20 kinds of enemies turn toward their
+headings (turtles, seals, rats, penguins, armadillos, lab assistants...). The test checks that no object lands below
+its floor, turned angles stay in range (or equal their goal, which the turn helpers return unmasked) and gravity
+stops at −0x2EE000.
 
 ## Zones and the game camera (checked 2026-12-15 in Ghidra; ported in `engine/src/gamecamera.ts`, run on all 38 levels by `engine/test/camera.ts`)
 

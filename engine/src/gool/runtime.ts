@@ -10,6 +10,7 @@
 import { NULL_EID, type Nsf } from "../nsf.ts";
 import { headerOffset, expectedSize } from "../nsd.ts";
 import { Ram, SCRATCHPAD } from "../ram.ts";
+import { ObjectPhysics } from "./physics.ts";
 import { R3000, R, NativeFault } from "./r3000.ts";
 
 // ---- addresses in SCUS_941.54 ----
@@ -72,6 +73,8 @@ export class GoolRuntime {
   readonly faults: string[] = [];
   /** Instructions run, for the test. */
   steps = 0;
+  /** gool_object_effect, gool_object_physics and the pad (physics.ts). */
+  readonly physics: ObjectPhysics;
   private readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -93,6 +96,7 @@ export class GoolRuntime {
     ram.w32(G.levelHeader, header);
     this.initObjects();
     ram.w32(G.updateMask, -1); // every update and draw class on; the game sets this per game mode
+    this.physics = new ObjectPhysics(this);
   }
 
   count(name: string, n = 1): void {
@@ -182,6 +186,13 @@ export class GoolRuntime {
   }
   private release(words: number): void {
     this.cstack += words * 4;
+  }
+  /** A zeroed buffer of `words` words on the C stack, for code outside the runtime (release it in reverse order). */
+  scratch(words: number): number {
+    return this.local(words);
+  }
+  releaseScratch(words: number): void {
+    this.release(words);
   }
 
   // ---- entries ----
@@ -559,9 +570,9 @@ export class GoolRuntime {
     for (;;) {
       const whole = progress >> 8;
       let index = progress < 0 ? -progress >> 8 : whole;
-      let frac = progress & 0xff;
+      let t = progress & 0xff;
       if (index === n - 1 && index !== 0) {
-        frac += 0x100;
+        t += 0x100;
         index = n - 2;
       }
       const p = this.propFind(list, 0x4b, 0, 0) + index * 6;
@@ -570,15 +581,46 @@ export class GoolRuntime {
       ram.w32(out + 8, point(p, 2));
       if (n === 1) return 1;
       const nx = point(p + 6, 0), ny = point(p + 6, 1), nz = point(p + 6, 2);
-      const dx = nx - ram.r32(out), dy = ny - ram.r32(out + 4), dz = nz - ram.r32(out + 8);
+      const x0 = ram.r32(out), z0 = ram.r32(out + 8);
+      const dx = nx - x0, dy = ny - ram.r32(out + 4), dz = nz - z0;
       if (ram.r32(obj + 0xac) & 0x8000) {
-        // following the path by position (the projection branch of 8001F054) is not ported yet
-        this.count("entity_path_eval: follow by position (+0xAC & 0x8000)");
+        // follow the path by the object's position: project it onto this segment (8001F1F8 on)
+        const len = this.sqrt((Math.imul(dx >> 8, dx >> 8) + Math.imul(dz >> 8, dz >> 8)) >>> 0);
+        if (len === 0) {
+          ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x200);
+          const base = progress & ~0xff;
+          ram.w32(obj + 0xd4, t < 0xff ? base + t : base + 0xff);
+          ram.w32(obj + 0xa0, 0);
+        } else {
+          const ox = ram.r32(obj + 0x60), oz = ram.r32(obj + 0x68);
+          const dot = (Math.imul((ox - x0) >> 4, dx >> 4) + Math.imul((oz - z0) >> 4, dz >> 4)) | 0;
+          const along = Math.trunc(dot / len);
+          t = Math.trunc(along / len);
+          if (t >= 0x100 && whole < n - 1) {
+            progress = (index + 1) * 0x100;
+            continue;
+          }
+          const px = (Math.trunc(Math.imul(along >> 4, dx >> 4) / len) + x0) | 0;
+          const pz = (Math.trunc(Math.imul(along >> 4, dz >> 4) / len) + z0) | 0;
+          const ax = Math.abs(px - ox) | 0, az = Math.abs(pz - oz) | 0;
+          ram.w32(obj + 0xa0, az < ax ? ax + Math.trunc(az / 2) : az + Math.trunc(ax / 2));
+          if (ram.r32(obj + 0x134) < ram.r32(obj + 0xa0) || (t < 0 && index === 0) || t > 0xff) {
+            ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x200);
+          }
+          // which side of the path the object is on
+          const side = (Math.imul(dz, ox >> 8) - Math.imul(dx, oz >> 8) - Math.imul(nz, x0 >> 8) + Math.imul(nx, z0 >> 8)) | 0;
+          if (side < 0) ram.w32(obj + 0xa0, -ram.r32(obj + 0xa0));
+          const base = progress & ~0xff;
+          if (t < 0xff) {
+            ram.w32(obj + 0xd4, base);
+            if (t >= 0) ram.w32(obj + 0xd4, base + t);
+          } else ram.w32(obj + 0xd4, base + 0xff);
+        }
       }
       this.pathFlags(obj, n, whole, dx, dy, dz);
-      ram.w32(out, ram.r32(out) + ((dx * frac) >> 8));
-      ram.w32(out + 4, ram.r32(out + 4) + ((dy * frac) >> 8));
-      ram.w32(out + 8, ram.r32(out + 8) + ((dz * frac) >> 8));
+      ram.w32(out, ram.r32(out) + (Math.imul(dx, t) >> 8));
+      ram.w32(out + 4, ram.r32(out + 4) + (Math.imul(dy, t) >> 8));
+      ram.w32(out + 8, ram.r32(out + 8) + (Math.imul(dz, t) >> 8));
       return n;
     }
   }
@@ -838,6 +880,7 @@ export class GoolRuntime {
   update(obj: number, run: number): number {
     const ram = this.ram;
     if (ram.r32(obj + 4) !== 3) return OK;
+    if (obj === ram.r32(G.player)) this.physics.input(); // FUN_800158E0
     const mask = ram.r32(G.updateMask);
     let on = mask & 8;
     if (on) {
@@ -858,8 +901,10 @@ export class GoolRuntime {
         ram.w32(obj + 0xe4, left);
         if (left === 0) ram.w32(obj + 0xac, ram.r32(obj + 0xac) & ~0x10000000);
       } else {
-        if (obj === ram.r32(G.player)) this.count("player input and camera (FUN_800158E0)");
         ram.w32(obj + 0xdc, ram.r32(G.frameCount));
+        // the position and rotation before this frame's code, for a platform carrying what stands on it (the game
+        // saves them only for +0xAC & 0x10 and leaves its stack as it was otherwise)
+        const prev = [0x60, 0x64, 0x68, 0x6c, 0x70, 0x74].map((o) => ram.r32(obj + o));
         if (ram.r32(obj + 0xc8)) {
           this.framePush(obj, 0, 0xffff);
           ram.w32(obj + 0xc0, ram.r32(obj + 0xc8));
@@ -872,8 +917,8 @@ export class GoolRuntime {
           const r = this.interpret(obj, 4, 0);
           if (stops(r)) return r;
         }
-        this.count("gool_object_effect (8001BFDC)");
-        this.count("gool_object_physics (8001D63C)");
+        this.physics.effect(obj); // gool_object_effect 8001BFDC
+        this.physics.physics(obj, prev); // gool_object_physics 8001D63C
         ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) & ~0x20);
       }
     }
@@ -1191,9 +1236,11 @@ export class GoolRuntime {
         case 0x2d: { const a = A(); const rb = this.ref(w, 24); this.pushS(this.atan2(ram.r32(rb), a)); break; }
         case 0x2e: {
           const ra = this.ref(w >>> 12, 28);
-          this.dest(w & 0x7ff);
+          const d = this.dest(w & 0x7ff);
           for (let i = 0; i < 3; i++) ram.w32(SCRATCHPAD + 0x20 + 4 * i, ram.r32(ra + 4 * i));
-          this.count("op 2E (FUN_8001EAD8)");
+          // FUN_8001EAD8: the vector, camera-relative, turned into the world
+          const out = this.physics.cameraToWorld([0, 1, 2].map((i) => ram.r32(ra + 4 * i)));
+          for (let i = 0; i < 3; i++) ram.w32(d + 4 * i, out[i]);
           break;
         }
         case 0x2f: case 0x30: break;
