@@ -193,12 +193,23 @@ export class GameCamera {
   /** FUN_800241A8 (camera reset) then zdat_level_start (8001F9C4): start on a spawn record's zone and path. */
   start(zoneEid: number, pathIndex: number): boolean {
     this.startAt = [zoneEid, pathIndex];
+    return this.place(zoneEid, pathIndex, 0, 0);
+  }
+
+  /**
+   * FUN_800241A8, the camera reset (mode 5, 80060918 = 0x1001, the message queue, gates, blend and message words
+   * cleared, camera_select_settings(1)), with g_currentZone and g_cameraPath 0; then camera_set_path(zone, its path
+   * `pathIndex`, progress, flags). zdat_level_start uses it with progress and flags 0, level_restore_checkpoint
+   * (8002F6C8) with the saved progress and flags 0x1B.
+   */
+  place(zoneEid: number, pathIndex: number, progress: number, flags: number): boolean {
     this.mode = 5;
     this.prevRot[0] = 0x1001;
     this.autoDir = 0;
     this.requests.length = 0;
     this.gateMask = 0;
     this.blend.on = false;
+    this.extra.fill(0);
     this.zone = null;
     this.path = null;
     this.progress = 0;
@@ -206,8 +217,13 @@ export class GameCamera {
     const zone = this.zones.get(zoneEid);
     const path = zone?.paths[pathIndex];
     if (!zone || !path) return false;
-    this.setPath(zone, path, 0, 0);
+    this.setPath(zone, path, progress, flags);
     return true;
+  }
+
+  /** g_currentZone's EID, g_cameraPath's index in it and g_cameraProgress, for checkpoint_save (8002F34C). */
+  located(): { zone: number; path: number; progress: number } | null {
+    return this.zone && this.path ? { zone: this.zone.eid, path: this.path.index, progress: this.progress } : null;
   }
 
   /** One frame of camera_update (80026CA0) for the player at `target` (x.8; obj+0x60). */

@@ -55,9 +55,14 @@ The GOOL operations finished (section "GOOL operations finished"; `engine/src/go
 `collision.ts`): vector sub-ops 1 and 3-7, misc ops 1, 2, 9, 10, 13, the free page count, the spawn reclaim, game
 commands 3-5, 7, 10, 11, 20, 21, the world probes of opcode 0x43, opcode 0x48's camera messages and box stacking in
 entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6), the stream ops
-0x4A-0x4D (levels 02 and 3C only), the checkpoint commands 0 / 1 and the respawn record, misc 15 (FUN_8003670C).
-Next: death and checkpoints (FUN_8002F34C, level_restore_checkpoint? 8002F6C8); turned (kind 1) solid boxes; fog and
-the zone render modes; camera modes 4, 8, 10 and the special follow modes.
+0x4A-0x4D (levels 02 and 3C only), misc 15 (FUN_8003670C).
+Deaths and checkpoints ported (section "Deaths and checkpoints"; `engine/src/gool/runtime.ts`, `gamecamera.ts`,
+`player.ts`, `worldview.ts`, checked on every level by `engine/test/death.ts`): the level start and checkpoint crates
+save record 0, Crash's deaths fade the screen out, restore the record (he is back at the crate or the start, the camera
+on the saved path, the entities as they were) and fade back in. g_updateMask now runs as the game's (0x0C01FFFF,
+g_updateMaskNext copied at frame_end).
+Next: turned (kind 1) solid boxes; fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes;
+zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -124,7 +129,11 @@ the zone render modes; camera modes 4, 8, 10 and the special follow modes.
 | 8001A23C | entity_spawn_queue_run(zone, only) | runs the spawn/kill queue (8006302C, 12-byte entries, count 8005F3B8); see "The entity spawn queue" |
 | 8001A054 / 8001A014 / 8001A13C | spawn_queue_add / spawn_queue_kill_all / camera_point_queue_spawns | filling the queue from a camera path point's lists 0x13C / 0x13B |
 | 800217F8 | camera_point_lists_208? | the same walk for lists 0x208 / 0x209 (FUN_80021900; not ported, not traced) |
-| 8002F6C8 | level_restore_checkpoint? | kills everything queued, restores g_entityFlags from a saved record, camera_set_path to the saved place, puts the player back (not ported) |
+| 8002F6C8 | level_restore_checkpoint | puts a checkpoint record back (see "Deaths and checkpoints") |
+| 8002F34C / 8002F228 | checkpoint_save / attempt_reset | the checkpoint record save; the per-attempt state and fade in (not yet set in Ghidra) |
+| 80016B08 / 800241A8 | fade_draw / camera_reset | frame_end's fade rectangle; the camera reset (not yet set in Ghidra) |
+| 8001FFCC / 8002001C / 8001FF50 | zone_activate / zone_deactivate / zone_is_neighbour | camera_set_path's zone activation (+0x27C & 1; not ported) (not yet set in Ghidra) |
+| 80014638 / 80014790 | pages_in_use_save / pages_release_unsaved | the checkpoint's page bitmap (not yet set in Ghidra) |
 | 8001AA80 | gool_object_transform | an object's model matrix and scale into its data block, by draw kind (table 8005B650) |
 | 8004400C / 80044178 / 8004427C / 80044334 | mat_build_zx / mat_build_yxy / mat_build_yxz / mat_build_zxy | the matrix builders (asm; see "Object models and drawing") |
 | 8004408C | mat_apply_scale | (object scale × model scale) >>> 12 on the matrix columns (asm, commented in Ghidra) |
@@ -459,13 +468,13 @@ return handler runs, as at 8003AADC.
 object floors and walls (see "Solid objects and touches"), the analog stick and demo playback in pad_update 800158E0,
 sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0), the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
-warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), game commands 0 / 1 (the respawn record
-FUN_8002F34C and level_restore_checkpoint? 8002F6C8) and the respawn record entity_spawn makes for the player, opcode
-0x43 sub-ops 0, 2, 4, 5 (not on the disc). See "GOOL operations finished" for the rest.
+warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
+disc). See "GOOL operations finished" and "Deaths and checkpoints" for the rest.
 
 **Assumptions to check against the real game:**
 - dt (1F800054) is fixed at 0x22 and the game timer (`g_gameTimer` 80060944) counts one per frame; `g_frameCount` one per frame.
-- The update mask (8006CB94) is all ones; the game sets it per game mode.
+- The update mask (8006CB94) and g_updateMaskNext (8006CB80, GOOL g[4]) start at 0x0C01FFFF as zdat_level_start sets
+  them for play; frame_end copies the next mask each frame (scripts change g[4], e.g. Crash's deaths clear bit 2).
 - Entity property lists hold 0 at +4 on the disc, but `entity_path_eval` reads the zone entry from there. The runtime
   writes the zone's address there when a zone is loaded; the game's writer is not traced yet.
 - Pads read as nothing pressed (records at 80069944 stay 0).
@@ -774,6 +783,74 @@ nearest the starts are landed on at their top + 2, 38 of them react (bounce stat
 enemies react to a spin. The rest are out of reach (other crates or the level in the way; in levels 1D and 22 the polar bear (BerOC) puts
 Crash in its riding state, so the test cannot drop him onto the crates). In the browser (level 23) Crash lands on a crate and walks into
 a crate stack and stops against it. Not checked against DuckStation yet.
+
+## Deaths and checkpoints (checked 2026-12-17 in Ghidra headless; ported in `engine/src/gool/runtime.ts`, checked on every level by `engine/test/death.ts`)
+
+**Records** (8002F34C / 8002F6C8): 0x1060 bytes each from 80060958; record 0 is the checkpoint, record 1 (800619B8) the
+bonus-round entry. Layout: +0 the player's position, angles (saved as 0) and scale (9 words), +0x24 the zone's EID,
++0x28 the camera path's property 0x173 (the path the restore uses), +0x2C g_cameraProgress, +0x30 the level ID, +0x34
+1 for a level start, +0x38 the checkpoint's number (−1 none), +0x3C g_entityFlags (0x400 words), +0x103C 8006CC68,
++0x1040 the page bitmap (FUN_80014638: the pages in use and referenced, by index +0x14 >> 1).
+
+**checkpoint_save (8002F34C)(obj, record, start, mode)**, skipped in zones with flag 0x2000 (header +0x29C). Mode 0:
+event 0x4400 to the player; start 0 adds 0x100 to 8006CC00, start 1 clears it and 8006CC68; +0x34 = start; the
+player's 9 words, then the saving object's position unless it draws side-on (+0x120 = 6 / 7), then 8006CD08 (GOOL
+g[102..104]) when 8006CC84 (g[69]) > 0; the zone, path, progress and level; +0x38 = −1 when 8006CC84 < −1, the object
+has no entity or the record is record 1, else its entity's property 0x288, and when that is not 0 8006CDB8 (g[146]) =
+its death count << 8 and 8006CDB4 (g[145]) = the number. Mode 2 adds 8006CC68 to +0x103C and ORs into the flags those
+set now but not in record 1 (flags & ~record1.flags); other modes copy 8006CC68 and every flag. Callers: entity_spawn
+for the player when g_nextLevelId = −1 (8001970C: 8006CC84 = −1, record 0, start 1), camera_set_path when it spawns
+the player itself (8002095C, the same), and GOOL game command 0 (record = operand byte 1, mode = its high half): the
+box script's checkpoint state (BoxsC s15: g[69] = its entity ID, g[102..104] = its position, flag 8 on its entity,
+then `cmd0 #0`), the bonus-round platforms (`cmd0 #1`, record 1; PartC) and Crash's returns (mode 1 / 2, WillC).
+
+**level_restore_checkpoint (8002F6C8)(record)**, GOOL game command 1 (record = operand >> 8):
+1. Unless record 1 or +0x38 < 0: the checkpoint's 4-bit death count in 80069718 (two words per level, one nibble per
+   number) goes up to 15 at most; 8006CDB8 / 8006CDB4 from it (else both 0). 8006CC60 = 0.
+2. gool_broadcast_event(0, 0x1300). With a current zone: spawn_queue_kill_all then entity_spawn_queue_run(zone, −1)
+   (every queued entity killed), 800608D0 = −1, FUN_8002001C on each resident neighbour (a zone with +0x27C & 1 loses
+   its loose objects, the player leaves it, the bits clear: the bit comes from FUN_8001FFCC in camera_set_path, not
+   ported, so it never acts here), FUN_80014790 (pages not in the bitmap released: entries are not paged here),
+   FUN_800163B4 (the frame's object draw queue).
+3. g_currentZone = g_cameraPath = 0; SetGeomScreen(80060884); the camera reset FUN_800241A8 (mode 5, 80060918 =
+   0x1001, message queue, gates, blend and message words, 8006CD98 = 0x100, camera_select_settings(1)).
+4. g_entityFlags from the record; unless record 1, 8006CC84 > 0 clears flag 2 and sets 8 on that entity; flag 1 off
+   everywhere; entity_flags_mark_level (8001F858).
+5. camera_set_path(record zone, its path +0x28, progress +0x2C, flags 0x1B, 0x1A for record 1): the path walk spawns
+   what is listed there.
+6. The player (spawned from 8006CB48 if none): the record's 9 words, +0x18 the current zone, +0x110, +0x84/88/8C
+   (velocity), +0x104 = 0, +0x94 = +0x70; a rider link +0x58 is cut both ways.
+7. g_gameTimer, 8006CB78, 8005F3B4 = 0, g_updateMaskNext = 0x0C01FFFF; unless record 1: 8006CB84 += 0x100, 8006CD20 =
+   +0x34 ? 0 : 8006CD20 + 0x100. FUN_8002F228(0); 8006CC68 = +0x103C.
+
+**FUN_8002F228(fresh)** (level_preload_common_gool with 1, the restore with 0): 8006CC94, 8006CC68, 8006CC74, 8006CD68,
+8006CD90, 80068FE4 = 0, 8006CCA0 = 0 outside demos (8006CD14 ≠ 2), 8006CC98 = 1; fresh also clears 8006CD9C, 8006CDA0,
+8006CB84, 8006CC00, 8006CD40, 8006CD20, 8006CDB4, sets 8006CC84 = −1 and 8006CDB8 from checkpoint 0's death count;
+object_world_collide(0, 0, 0) and world_wave_phases_update(1) (nothing kept here to reset); fade step 8006CD1C = 0x20 and
+fade 8006CD18 = 0x120 (a fade in) unless g_gameMode (8006CBB4) is 0x600.
+
+**The fade** (frame_end 8001645C, GOOL g[106] = 8006CD18): above 0 it goes down by the step to 0 (fading in); below
+−2 it goes up by the step, and at 0 becomes −2 (unless g_updateMask has 0x400000); −2 / −1 draw full black and become
+−1. FUN_80016B08(level 0..0x100) draws a full-screen rectangle, grey from the table at 8005B500 (17 bytes, interpolated
+by the low 4 bits), subtracted from the picture (blend mode 2) or added (mode 1) with g_updateMask 0x800000. Ported in
+the runtime's frameEnd and drawn by the developer page.
+
+**Crash's deaths** (WillC, level 11): the death states play their animation, set g[106] = −0x100 (fade out) and wait
+for −1, call the routine at d77, then `cmd1` with its result and go to state 69 (the warp-in). d77 picks the record:
+0 when g[0] = 2; 1 (record 1, no life lost) in a bonus round (g[119] & 0x20 and g[132] ≠ 2); else a life off v65, or,
+with none left, g[4] (g_updateMaskNext) = 0x20 and the routine at 0 with 2 (game over, not followed yet). State 51
+(event 9, a fall) clears bit 2 of g[4] first: camera_update (main_loop, with g_updateMask & 2) stops while he falls.
+
+**Checkpoint crates** are boxes (type 0x22) of subtype 4 (state 14), their number in property 0x288. A crate with
+property 0x277 is a checkpoint only when g[146] (deaths at the last checkpoint) ≥ 0x277 and g[145] = its 0x288, or its
+entity has flag 8; otherwise it becomes an ordinary box (subtype 10): the checkpoints that appear after repeated deaths.
+
+**Main loop:** the level switch runs while g_nextLevelId (8005F3F0) ≠ −1; after a load main_loop writes −1 there
+(80011B2C) and, when its s0 is set (not traced: a reload of the same level?), restores record 0. The runtime starts
+with −1.
+
+**Not ported:** zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C, zone header +0x27C), the page release,
+the camera_set_path branch that spawns the player when no list did, game over (the routine at WillC 0 with 2).
 
 ## The entity spawn queue (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/spawnqueue.ts` and `gamecamera.ts`, checked on every level by `engine/test/spawns.ts`)
 

@@ -28,6 +28,7 @@ export const G = {
   frameCount: 0x8006cb64 | 0, // g_frameCount
   globals: 0x8006cb70 | 0, // GOOL globals (opcodes 0x1F / 0x20)
   updateMask: 0x8006cb94 | 0, // g_updateMask
+  updateMaskNext: 0x8006cb80 | 0, // g_updateMaskNext (GOOL g[4]): frame_end copies it to g_updateMask
   entityFlags: 0x8006b1c4 | 0, // g_entityFlags, by entity ID
   pageCount: 0x800675b0 | 0, // nsf_open's page buffers: count, then 0x2C-byte records (+4 u16 state, 1 = free; +0xF refs)
   pageCount2: 0x80067950 | 0, // its 37 virtual pages, same records
@@ -51,6 +52,41 @@ const BOX = {
   missing: 0x8006cdf4 | 0,
   lastEntity: 0x8006cdf8 | 0,
 };
+/**
+ * The checkpoint records and the state around them (checkpoint_save 8002F34C, level_restore_checkpoint 8002F6C8).
+ * A record is 0x1060 bytes: +0 the player's position, angles and scale (9 words; angles 0), +0x24 the zone's EID,
+ * +0x28 the camera path's index (its property 0x173), +0x2C the camera progress, +0x30 the level ID, +0x34 1 for a
+ * level start, +0x38 the checkpoint's number (its entity's property 0x288, −1 for none), +0x3C the 0x400 entity flags,
+ * +0x103C 8006CC68, +0x1040 the bitmap of the pages in use. Record 1 (800619B8) is the bonus-round record.
+ */
+const CK = {
+  records: 0x80060958 | 0,
+  size: 0x1060,
+  bonus: 0x800619b8 | 0,
+  deaths: 0x80069718 | 0, // per level two words of 4-bit death counts, one per checkpoint number (kept across levels)
+  override: 0x8006cc84 | 0, // GOOL g[69]: > 0 places the record at 8006CD08 and marks that entity done on a restore
+  overridePos: 0x8006cd08 | 0,
+  checkpointDeaths: 0x8006cdb8 | 0, // GOOL g[146]: the death count at the last checkpoint << 8
+  checkpointNumber: 0x8006cdb4 | 0, // GOOL g[145]
+  sinceCheckpoint: 0x8006cc68 | 0,
+  deathsInRow: 0x8006cc00 | 0,
+  restores: 0x8006cb84 | 0,
+  restoresHere: 0x8006cd20 | 0,
+  fade: 0x8006cd18 | 0, // GOOL g[106], the screen fade (frame_end 8001645C)
+  fadeStep: 0x8006cd1c | 0,
+  fadeShades: 0x8005b500 | 0, // 17 bytes: the fade's subtract (or add) level by fade >> 4
+};
+/** What the checkpoint save and restore need from the game camera (gamecamera.ts, through player.ts). */
+export interface CheckpointCamera {
+  /** g_currentZone's EID, g_cameraPath's index in it and g_cameraProgress; null with no path */
+  where(): { zone: number; path: number; progress: number } | null;
+  /** spawn_queue_kill_all (8001A014), then entity_spawn_queue_run(g_currentZone, −1) */
+  killQueued(): void;
+  /** the camera reset FUN_800241A8, then camera_set_path(zone, its path `path`, progress, flags) */
+  place(zone: number, path: number, progress: number, flags: number): void;
+}
+/** g_updateMask at a level start and after a restore (zdat_level_start 8001F9C4, level_restore_checkpoint). */
+const PLAY_MASK = 0x0c01ffff;
 const SP = {
   flags: 0x1f800048, // gool_op_event_result leaves the interpreter flags here
   timer: 0x1f800050,
@@ -112,6 +148,8 @@ export class GoolRuntime {
   drawn: number[] = [];
   /** Where opcode 0x48's camera messages go (the game camera's queue, FUN_80025FDC); none without a camera. */
   cameraMessage: ((kind: number, args: number[]) => void) | null = null;
+  /** The game camera, for the checkpoints: where it is, and putting it back (see CheckpointCamera). */
+  checkpointCamera: CheckpointCamera | null = null;
   private readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -139,7 +177,13 @@ export class GoolRuntime {
     ram.w32(G.pageCount2, 0x25);
     for (let i = 0; i < 0x25; i++) ram.w16(G.pageCount2 + 4 + 0x2c * i + 4, 1);
     this.initObjects();
-    ram.w32(G.updateMask, -1); // every update and draw class on; the game sets this per game mode
+    // zdat_level_start (8001F9C4): g_updateMask and g_updateMaskNext 0x0C01FFFF; then level_preload_common_gool's
+    // FUN_8002F228(1) (the per-attempt state, below)
+    ram.w32(G.updateMask, PLAY_MASK);
+    ram.w32(G.updateMaskNext, PLAY_MASK);
+    // no level change pending: main_loop switches levels while g_nextLevelId ≠ −1 and writes −1 after a load (80011B2C)
+    ram.w32(G.nextLevelId, -1);
+    this.attemptReset(true);
     // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
     // other zone setups, FUN_800214D0 and the like, are not ported)
     ram.w32(0x80062ae4 | 0, 3);
@@ -446,7 +490,11 @@ export class GoolRuntime {
       ram.w32(obj + 0x60, ram.r32(s + 0x1e8));
       ram.w32(obj + 0x64, ram.r32(s + 0x1ec));
       ram.w32(obj + 0x68, ram.r32(s + 0x1f0));
-      if (ram.r32(G.nextLevelId) === -1) this.count("entity_spawn: player respawn record (FUN_8002F34C)");
+      // at a level start (no level change pending) the start is checkpoint record 0 (8001970C)
+      if (ram.r32(G.nextLevelId) === -1) {
+        ram.w32(CK.override, -1);
+        this.checkpointSave(obj, CK.records, 1, 0);
+      }
     }
     const header = ram.r32(ram.r32(obj + 0x0c) + 0x10);
     if (ram.r32(header + 4) === 0x300) this.link(obj, G.objectLists + 8 * 4);
@@ -984,14 +1032,61 @@ export class GoolRuntime {
     ram.w32(SP.table, SP.tableCopy);
     this.solids.reset(); // gool_frame_reset? 8002CA98
     this.drawn = [];
-    if (!ram.r32(G.player)) return;
-    for (let i = 0; i < 8; i++) {
-      for (let o = ram.r32(G.objectLists + 8 * i + 4); o; ) {
-        const next = ram.r32(o + 0x48);
-        this.updateTree(o, 1);
-        o = next;
+    if (ram.r32(G.player)) {
+      for (let i = 0; i < 8; i++) {
+        const list = G.objectLists + 8 * i;
+        for (let o = ram.r32(list + 4); o; ) {
+          const next = ram.r32(o + 0x48);
+          this.updateTree(o, 1);
+          // a checkpoint restore during this update can remove the next object (to the free list): stop the list there
+          o = next && ram.r32(next + 0x44) === list ? next : 0;
+        }
       }
     }
+    this.frameEnd();
+  }
+
+  /** The fade frame_end drew this frame: 0 none, else the level subtracted (or added, `fadeAdds`) from the screen. */
+  fadeShade = 0;
+  fadeAdds = false;
+
+  /**
+   * frame_end (8001645C), the parts the objects see: the screen fade (8006CD18) and g_updateMask = g_updateMaskNext.
+   * A fade above 0 fades in by 8006CD1C a frame down to 0; below −2 it fades out, up by the step: at 0 it becomes −2
+   * (unless g_updateMask has 0x400000), and −2 / −1 draw full black and become −1, which the scripts wait for.
+   * FUN_80016B08 draws it: a full-screen rectangle of the level from the table at 8005B500, subtractive (additive with
+   * g_updateMask 0x800000).
+   */
+  private frameEnd(): void {
+    const ram = this.ram;
+    const mask = ram.r32(G.updateMask);
+    let fade = ram.r32(CK.fade);
+    let drawn = 0;
+    if (fade !== 0) {
+      if (fade < 1) {
+        if (fade < -2) {
+          fade += ram.r32(CK.fadeStep);
+          drawn = fade + 0x100;
+          if (fade === 0 && !(mask & 0x400000)) fade = -2;
+        } else {
+          drawn = 0x100;
+          fade = -1;
+        }
+      } else {
+        fade -= ram.r32(CK.fadeStep);
+        if (fade < 0) fade = 0;
+        drawn = fade;
+      }
+      ram.w32(CK.fade, fade);
+    }
+    this.fadeShade = 0;
+    if (drawn !== 0) {
+      const i = (drawn >>> 0) >>> 4;
+      const a = ram.u8at(CK.fadeShades + i), b = ram.u8at(CK.fadeShades + i + 1);
+      this.fadeShade = ((((b - a) * (drawn & 0xf)) >> 4) + a) & 0xff;
+      this.fadeAdds = (mask & 0x800000) !== 0;
+    }
+    ram.w32(G.updateMask, ram.r32(G.updateMaskNext));
   }
   /** A script fault stops that object (the player stops updating; others are removed) and is recorded. */
   private guard(obj: number, f: () => number): number {
@@ -2253,6 +2348,221 @@ export class GoolRuntime {
     return 0;
   }
   /** Game commands (misc sub-op 12, bits 15-19). */
+  /**
+   * FUN_80019E28(zone) / FUN_80019D30: the objects in `zone` not spawned from an entity (+0xB8 = 0), without +0xAC &
+   * 0x1000000 and +0x100 & 0x40000, get event 0x1A00 and die if still there (or 800608D0 = −1).
+   */
+  private killLoose(z: number): void {
+    const ram = this.ram;
+    this.listsWalkPost((o) => {
+      if (ram.r32(o + 0xb8) || !ram.r32(o) || ram.r32(o + 0x18) !== z) return;
+      if (ram.r32(o + 0xac) & 0x1000000 || ram.r32(o + 0x100) & 0x40000) return;
+      this.sendEvent(0, o, 0x1a00, 0, 0);
+      if (ram.r32(o + 0x18) === z || ram.r32(0x800608d0 | 0) === -1) this.kill(o, false);
+    });
+  }
+
+  /**
+   * FUN_8002F228(fresh): the state of one attempt at the level, from level_preload_common_gool (fresh) and the
+   * restore. object_world_collide(0, 0, 0) and world_wave_phases_update(1) have nothing kept here to reset.
+   */
+  private attemptReset(fresh: boolean): void {
+    const ram = this.ram;
+    for (const a of [0x8006cc94, 0x8006cc68, 0x8006cc74, 0x8006cd68, 0x8006cd90, 0x80068fe4]) ram.w32(a | 0, 0);
+    if (ram.r32(0x8006cd14 | 0) !== 2) ram.w32(0x8006cca0 | 0, 0);
+    ram.w32(0x8006cc98 | 0, 1);
+    if (fresh) {
+      for (const a of [0x8006cd9c, 0x8006cda0, CK.restores, CK.deathsInRow, 0x8006cd40, CK.restoresHere, CK.checkpointNumber]) {
+        ram.w32(a | 0, 0);
+      }
+      ram.w32(CK.override, -1);
+      const level = ram.r32(ram.r32(G.levelHeader) + 8);
+      ram.w32(CK.checkpointDeaths, (ram.r32(CK.deaths + level * 8) & 0xf) << 8);
+    }
+    ram.w32(CK.fadeStep, 0x20);
+    if (ram.r32(0x8006cbb4 | 0) !== 0x600) ram.w32(CK.fade, 0x120); // g_gameMode (8006CBB4) 0x600 keeps its fade
+  }
+
+  /** The 4-bit death count of checkpoint `n` in level `level` (80069718), and its word. */
+  private deathCount(level: number, n: number): [number, number] {
+    const word = CK.deaths + (level * 2 + (n >> 3)) * 4;
+    return [word, (n - (n >> 3) * 8) * 4];
+  }
+
+  /**
+   * checkpoint_save (8002F34C)(obj, record, start, mode), in zones without flag 0x2000. Mode 0 keeps the place:
+   * event 0x4400 to the player, the player's position, angles (as 0) and scale, the saving object's position unless it
+   * draws side-on (+0x120 = 6 / 7), 8006CD08 when 8006CC84 > 0; the zone, camera path and progress, level, the
+   * checkpoint's number (property 0x288 of the saving object's entity) and its death count; the pages in use
+   * (FUN_80014638). Every mode keeps the entity flags, except that mode 2 only adds the flags set since record 1 was
+   * kept (for a return from a bonus round).
+   */
+  checkpointSave(obj: number, rec: number, start: number, mode: number): void {
+    const ram = this.ram;
+    const zone = ram.r32(G.currentZone);
+    if (!zone) {
+      this.count("checkpoint_save: no current zone");
+      return;
+    }
+    if (ram.r32(ram.r32(zone + 0x10) + 0x29c) & 0x2000) return;
+    if (mode === 0) {
+      const player = ram.r32(G.player);
+      this.sendEvent(obj, player, 0x4400, 0, 0);
+      if (start === 0) ram.w32(CK.deathsInRow, ram.r32(CK.deathsInRow) + 0x100);
+      else {
+        ram.w32(CK.deathsInRow, 0);
+        ram.w32(CK.sinceCheckpoint, 0);
+      }
+      ram.w32(rec + 0x34, start);
+      for (let i = 0; i < 9; i++) ram.w32(rec + 4 * i, ram.r32(player + 0x60 + 4 * i));
+      if (((ram.u8at(obj + 0x120) - 6) >>> 0) > 1) for (let i = 0; i < 3; i++) ram.w32(rec + 4 * i, ram.r32(obj + 0x60 + 4 * i));
+      const override = ram.r32(CK.override);
+      if (override > 0) for (let i = 0; i < 3; i++) ram.w32(rec + 4 * i, ram.r32(CK.overridePos + 4 * i));
+      for (let i = 3; i < 6; i++) ram.w32(rec + 4 * i, 0);
+      ram.w32(rec + 0x24, ram.r32(zone + 4));
+      const cam = this.checkpointCamera?.where() ?? null;
+      ram.w32(rec + 0x2c, cam ? cam.progress : 0);
+      const level = ram.r32(ram.r32(G.levelHeader) + 8);
+      ram.w32(rec + 0x30, level);
+      // entity_property_get_int(g_cameraPath, 0x173): the path's own index
+      let pathIndex = 0;
+      if (cam) {
+        const z = this.zone(cam.zone);
+        const item = z ? ram.r32(z + 0x10 + 4 * (ram.r32(ram.r32(z + 0x10) + 0x184) + cam.path * 3)) : 0;
+        pathIndex = item ? this.propInt(item, 0x173) : 0;
+      }
+      ram.w32(rec + 0x28, pathIndex);
+      if (override < -1 || !ram.r32(obj + 0xf0) || rec === CK.bonus) ram.w32(rec + 0x38, -1);
+      else {
+        const n = this.propInt(ram.r32(obj + 0xf0), 0x288);
+        ram.w32(rec + 0x38, n);
+        if (n !== 0) {
+          const [word, shift] = this.deathCount(level, n);
+          ram.w32(CK.checkpointDeaths, ((ram.r32(word) >>> shift) & 0xf) << 8);
+          ram.w32(CK.checkpointNumber, n);
+        }
+      }
+      this.pagesInUse(rec + 0x1040);
+    }
+    if (mode === 2) {
+      ram.w32(rec + 0x103c, ram.r32(rec + 0x103c) + ram.r32(CK.sinceCheckpoint));
+      for (let i = 0; i < 0x400; i++) {
+        const f = rec + 0x3c + 4 * i;
+        ram.w32(f, ram.r32(f) | (~ram.r32(rec + CK.size + 0x3c + 4 * i) & ram.r32(G.entityFlags + 4 * i)));
+      }
+    } else {
+      ram.w32(rec + 0x103c, ram.r32(CK.sinceCheckpoint));
+      for (let i = 0; i < 0x400; i++) ram.w32(rec + 0x3c + 4 * i, ram.r32(G.entityFlags + 4 * i));
+    }
+  }
+
+  /** FUN_80014638: one bit per page (by its index +0x14 >> 1) for the pages in use and referenced, in both tables. */
+  private pagesInUse(bits: number): void {
+    const ram = this.ram;
+    for (let i = 0; i < 8; i++) ram.w32(bits + 4 * i, 0);
+    for (const [count, first] of [[G.pageCount2, G.pageCount2 + 4], [G.pageCount, G.pageCount + 4]]) {
+      for (let i = 0; i < ram.r32(count); i++) {
+        const page = first + 0x2c * i;
+        if (ram.u16(page + 4) === 1 || ram.u8at(page + 0xf) === 0) continue;
+        const n = ram.r32(page + 0x14) >> 1;
+        ram.w32(bits + (n >> 5) * 4, ram.r32(bits + (n >> 5) * 4) | (1 << (n & 31)));
+      }
+    }
+  }
+
+  /**
+   * level_restore_checkpoint (8002F6C8)(record). The checkpoint's death count goes up (to 15 at most); event 0x1300 to
+   * every object; everything queued is killed, the resident neighbours' loose objects too (FUN_8002001C, for zones
+   * with +0x27C & 1); the pages not in use at the save would be released (FUN_80014790: entries are not paged here);
+   * the camera is reset; the entity flags come back from the record (8006CC84 > 0 marks that entity done), none spawned,
+   * the level's saved records marked (entity_flags_mark_level 8001F858); camera_set_path to the saved place (flags
+   * 0x1B, 0x1A for record 1), which spawns what is there; the player goes to the saved place, still, in the saved zone;
+   * the timers, g_updateMaskNext = 0x0C01FFFF, the restore counters, FUN_8002F228(0) (the fade in) and 8006CC68.
+   */
+  checkpointRestore(rec: number): void {
+    const ram = this.ram;
+    const bonus = rec === CK.bonus;
+    const n = ram.r32(rec + 0x38);
+    if (n < 0 || bonus) {
+      ram.w32(CK.checkpointDeaths, 0);
+      ram.w32(CK.checkpointNumber, 0);
+    } else {
+      const [word, shift] = this.deathCount(ram.r32(rec + 0x30), n);
+      if (((ram.r32(word) >>> shift) & 0xf) < 0xf) ram.w32(word, ram.r32(word) + (1 << shift));
+      ram.w32(CK.checkpointDeaths, ((ram.r32(word) >>> shift) & 0xf) << 8);
+      ram.w32(CK.checkpointNumber, n);
+    }
+    ram.w32(0x8006cc60 | 0, 0);
+    this.broadcast(0, 0x1300, 0, 0, 0);
+    const zone = ram.r32(G.currentZone);
+    if (zone) {
+      this.checkpointCamera?.killQueued();
+      ram.w32(0x800608d0 | 0, -1);
+      const h = ram.r32(zone + 0x10);
+      for (let i = 0; i < ram.r32(h + 0x190); i++) {
+        if (!this.resident(h + 0x194 + 4 * i, false)) continue;
+        const z = this.resolve(h + 0x194 + 4 * i);
+        // FUN_8002001C: a zone that was made active (+0x27C & 1, FUN_8001FFCC in camera_set_path, not ported, so never
+        // set here) loses its loose objects and the player leaves it
+        const zh = ram.r32(z + 0x10);
+        if (ram.r32(zh + 0x27c) & 1) {
+          this.killLoose(z);
+          const player = ram.r32(G.player);
+          if (player && ram.r32(player + 0x18) === z) ram.w32(player + 0x18, ram.r32(0x800608d0 | 0));
+          ram.w32(zh + 0x27c, ram.r32(zh + 0x27c) & ~3);
+        }
+      }
+      this.drawn = []; // FUN_800163B4: the frame's object draw queue
+    }
+    ram.w32(G.currentZone, 0);
+    for (let i = 0; i < 0x400; i++) ram.w32(G.entityFlags + 4 * i, ram.r32(rec + 0x3c + 4 * i));
+    const override = ram.r32(CK.override);
+    if (!bonus && override > 0) {
+      const f = G.entityFlags + 4 * (override >> 8);
+      ram.w32(f, (ram.r32(f) & ~2) | 8);
+    }
+    for (let i = 0; i < 0x400; i++) ram.w32(G.entityFlags + 4 * i, ram.r32(G.entityFlags + 4 * i) & ~1);
+    this.markLevel(ram.r32(ram.r32(G.levelHeader) + 8));
+    const zoneEid = ram.r32(rec + 0x24);
+    if (this.checkpointCamera) this.checkpointCamera.place(zoneEid, ram.r32(rec + 0x28), ram.r32(rec + 0x2c), bonus ? 0x1a : 0x1b);
+    else ram.w32(G.currentZone, this.zone(zoneEid));
+    const player = ram.r32(G.player);
+    if (!player) this.count("level_restore_checkpoint: no player to put back (gool_object_spawn 8006CB48)");
+    else {
+      for (let i = 0; i < 9; i++) ram.w32(player + 0x60 + 4 * i, ram.r32(rec + 4 * i));
+      ram.w32(player + 0x18, ram.r32(G.currentZone));
+      for (const a of [0x110, 0x84, 0x88, 0x8c, 0x104]) ram.w32(player + a, 0);
+      ram.w32(player + 0x94, ram.r32(player + 0x70));
+      const rider = ram.r32(player + 0x58);
+      if (rider) {
+        ram.w32(rider + 0x58, 0);
+        ram.w32(player + 0x58, 0);
+      }
+    }
+    ram.w32(G.gameTimer, 0);
+    ram.w32(0x8006cb78 | 0, 0);
+    ram.w32(0x8005f3b4 | 0, 0);
+    ram.w32(G.updateMaskNext, PLAY_MASK);
+    if (!bonus) {
+      ram.w32(CK.restores, ram.r32(CK.restores) + 0x100);
+      ram.w32(CK.restoresHere, ram.r32(rec + 0x34) === 0 ? ram.r32(CK.restoresHere) + 0x100 : 0);
+    }
+    this.attemptReset(false);
+    ram.w32(CK.sinceCheckpoint, ram.r32(rec + 0x103c));
+  }
+
+  /** entity_flags_mark_level (8001F858): flag 8 on the entities of `level` in g_entityRecords. */
+  private markLevel(level: number): void {
+    const ram = this.ram;
+    for (let a = G.entityRecords; ram.u16(a) !== 0; a += 2) {
+      const r = ram.u16(a);
+      if (r >>> 9 === level) {
+        const f = G.entityFlags + 4 * (r & 0x1ff);
+        ram.w32(f, ram.r32(f) | 8);
+      }
+    }
+  }
+
   private command(obj: number, w: number, p: number, link: () => number): void {
     const ram = this.ram;
     const kind = (w >>> 15) & 0x1f;
@@ -2299,16 +2609,15 @@ export class GoolRuntime {
         const h = ram.r32(zone + 0x10);
         for (let i = 0; i < ram.r32(h + 0x190); i++) {
           if (!this.resident(h + 0x194 + 4 * i, false)) continue;
-          const z = this.resolve(h + 0x194 + 4 * i);
-          this.listsWalkPost((o) => {
-            if (ram.r32(o + 0xb8) || !ram.r32(o) || ram.r32(o + 0x18) !== z) return;
-            if (ram.r32(o + 0xac) & 0x1000000 || ram.r32(o + 0x100) & 0x40000) return;
-            this.sendEvent(0, o, 0x1a00, 0, 0);
-            if (ram.r32(o + 0x18) === z || ram.r32(0x800608d0 | 0) === -1) this.kill(o, false);
-          });
+          this.killLoose(this.resolve(h + 0x194 + 4 * i));
         }
         break;
       }
+      // checkpoint_save 8002F34C(obj, record byte 1 of the operand, 0, mode its high half): the checkpoint crates, the
+      // bonus-round entries (record 1) and Crash's returns from them (mode 2)
+      case 0: this.checkpointSave(obj, CK.records + ram.u8at(p + 1) * CK.size, 0, ram.u16(p + 2)); break;
+      // level_restore_checkpoint 8002F6C8(record operand >> 8): Crash's death states, once the fade is black
+      case 1: this.checkpointRestore(CK.records + (ram.r32(p) >>> 8) * CK.size); break;
       case 10: break; // FUN_80012E4C seeks the CD to a level file ahead of loading it: nothing to do here
       case 11: {
         // FUN_8002F0DC(1): a new game: the progress globals, the box records (80069718) and saved entity records cleared

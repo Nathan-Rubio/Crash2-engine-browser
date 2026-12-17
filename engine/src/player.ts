@@ -68,6 +68,16 @@ export class Player {
       };
       const camera = this.camera;
       rt.cameraMessage = (kind, args) => camera.post(kind, args);
+      rt.checkpointCamera = {
+        where: () => camera.located(),
+        killQueued: () => {
+          queue.killAll();
+          queue.run(ram.r32(G.currentZone), -1);
+        },
+        place: (zone, path, progress, flags) => {
+          camera.place(zone, path, progress, flags);
+        },
+      };
       this.camera.restart();
       const p = ram.r32(G.player);
       if (p && ram.r32(p + 4) === 3) {
@@ -128,6 +138,16 @@ export class Player {
     }
     rt.physics.setPad(held);
     rt.frame();
+  }
+
+  /** Whether camera_update runs this frame (main_loop: with a player and g_updateMask & 2; Crash's deaths clear it). */
+  get cameraFollows(): boolean {
+    return !this.obj || (this.rt.ram.r32(G.updateMask) & 2) !== 0;
+  }
+
+  /** The fade frame_end drew (FUN_80016B08): 0 none, else the level (0-255) subtracted, or added when `adds`. */
+  get fade(): { shade: number; adds: boolean } {
+    return { shade: this.rt.fadeShade, adds: this.rt.fadeAdds };
   }
 
   /** The spawn queue (for the tests). */

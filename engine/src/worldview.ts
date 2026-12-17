@@ -391,8 +391,9 @@ export class WorldView {
     const cam = this.camera;
     if (!cam || this.cameraMode === "free") return;
     for (let i = 0; i < frames; i++) {
-      // main_loop's order: camera_update on Crash's last position, then gool_update_all (Crash moves)
-      cam.update(this.target);
+      // main_loop's order: camera_update on Crash's last position (while g_updateMask has 2: Crash's deaths clear
+      // it, so the camera stays put), then gool_update_all (Crash moves)
+      if (!this.player || this.player.cameraFollows) cam.update(this.target);
       if (this.player) {
         this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam);
         this.target.splice(0, 3, ...this.player.position());
@@ -558,6 +559,44 @@ export class WorldView {
       gl.uniform1i(u.uTextured, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
+    if (this.player) this.drawFade(this.player.fade);
+  }
+
+  private fadeProgram: { program: WebGLProgram; shade: WebGLUniformLocation } | null = null;
+
+  /**
+   * frame_end's fade (FUN_80016B08): a full-screen rectangle of grey `shade`, subtracted from the picture (blend mode
+   * 2), or added (mode 1) when g_updateMask has 0x800000.
+   */
+  private drawFade(fade: { shade: number; adds: boolean }): void {
+    if (!fade.shade) return;
+    const gl = this.gl;
+    if (!this.fadeProgram) {
+      const shader = (type: number, src: string) => {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      };
+      const program = gl.createProgram()!;
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+        void main() { gl_Position = vec4(float(gl_VertexID & 1) * 4.0 - 1.0, float(gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision mediump float; uniform float uShade; out vec4 color;
+        void main() { color = vec4(vec3(uShade), 1.0); }`));
+      gl.linkProgram(program);
+      this.fadeProgram = { program, shade: gl.getUniformLocation(program, "uShade")! };
+    }
+    gl.useProgram(this.fadeProgram.program);
+    gl.uniform1f(this.fadeProgram.shade, fade.shade / 255);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.blendEquation(fade.adds ? gl.FUNC_ADD : gl.FUNC_REVERSE_SUBTRACT);
+    gl.bindVertexArray(null);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
   }
 }
 
