@@ -8,7 +8,8 @@
 // path and across linked paths, eases there, then turns toward the player.
 //
 // Ported: camera_update (80026CA0) with modes 0 (8002271C), 2 (80022878) and 3 (80022314), camera_set_path
-// (800200A8) without its object, SLST and chunk work, and everything they call for the position and rotation. Not
+// (800200A8) with its walk over the path's spawn and kill lists (to `spawns`, gool/spawnqueue.ts) but without its
+// SLST and chunk work, and everything they call for the position and rotation. Not
 // yet: modes 4 (80021A08), 8 (800225C0) and 10 (80021F4C) (53 paths on the disc: they keep their progress for now),
 // the special follow modes 6/7/9 (8005B994, set by gates of types 1, 3, 5), the pad's look up/down states
 // (800237F8: without a player the states stay at rest, as in the game when Crash's flag 0x80 is clear), and the
@@ -117,7 +118,19 @@ function fold(d: number): number {
   return d;
 }
 
+/** Where camera_set_path sends the entities it passes (gool/spawnqueue.ts). */
+export interface SpawnSink {
+  /** FUN_8001A054: queue entity keys with a request (0x13C spawn, 0x13B kill). */
+  add(request: number, keys: number[]): void;
+  /** FUN_8001A014: mark everything queued for killing. */
+  killAll(): void;
+  /** entity_spawn_queue_run (8001A23C) with the zone's entry; `only` -1 or one request. */
+  run(zoneEid: number, only: number): void;
+}
+
 export class GameCamera {
+  /** Where the path's spawn and kill lists go; without one, nothing spawns. */
+  spawns: SpawnSink | null = null;
   // the game's globals
   zone: CamZone | null = null; // g_currentZone 800608CC
   path: CamPath | null = null; // g_cameraPath 800608D4
@@ -238,6 +251,8 @@ export class GameCamera {
     const prog = progress < 0 ? 0 : Math.min(progress, last);
     if (prog !== this.progress) changed |= 4;
     for (let a = 0; a < 3; a++) this.prevRot[a] = this.rotation[a];
+    // zones with worlds (header +0 ≠ 0): walk the points between the old and the new progress, queueing their lists
+    if (zone.worlds.length !== 0 && changed && this.spawns) this.walkSpawns(path, prog >> 8, points, changed);
     if (changed) {
       this.zone = zone;
       this.path = path;
@@ -260,12 +275,63 @@ export class GameCamera {
         this.linkStart = find(path.items[0], 0x176, 0, 0, 1)?.values[0] ?? 0xffff;
         this.linkEnd = find(path.items[0], 0x176, this.last, 0, 1)?.values[0] ?? 0xffff;
       }
+      this.spawns?.run(zone.eid, -1);
     }
     for (let a = 0; a < 3; a++) {
       this.position[a] = this.pathPos[a];
       this.rotation[a] = this.pathRot[a];
     }
     this.projection = get(path.items[0], 0x130, this.progress, 0, 3, 0x120); // FUN_80023D7C
+  }
+
+  /**
+   * camera_set_path's walk (800203B0-80020570): from the old point (800608E8) to the new one, a point at a time,
+   * queueing each point's lists; a new path, or a jump longer than the way from either end, first marks everything
+   * for killing and starts again from the nearer end. Then the kills run (entity_spawn_queue_run(…, 0x13B)).
+   */
+  private walkSpawns(path: CamPath, to: number, points: number, changed: number): void {
+    const sink = this.spawns!;
+    let at: number, steps: number;
+    const d = Math.abs(to - this.pointIndex);
+    if (!(changed & 2) && d <= to && d <= points - (to + 1)) {
+      at = this.pointIndex;
+      steps = to - at;
+    } else {
+      sink.killAll();
+      if (to < points >> 1) {
+        at = 0;
+        this.queuePoint(path, 0, 2);
+      } else {
+        at = points - 1;
+        this.queuePoint(path, at * 256, 1);
+      }
+      steps = to - at;
+    }
+    while (steps !== 0) {
+      if (steps < 1) {
+        at--;
+        steps++;
+        this.queuePoint(path, at * 256, 1);
+      } else {
+        at++;
+        steps--;
+        this.queuePoint(path, at * 256, 2);
+      }
+    }
+    sink.run(path.zone.eid, 0x13b);
+  }
+
+  /**
+   * FUN_8001A13C(path, progress, dir): arriving going toward the end (dir 2), the previous point's 0x13B list is
+   * killed and this point's 0x13C list spawned; going back (dir 1), the next point's 0x13C list is killed and this
+   * point's 0x13B list spawned again.
+   */
+  private queuePoint(path: CamPath, at: number, dir: number): void {
+    const sink = this.spawns!;
+    const kill = dir === 2 ? find(path.items[0], 0x13b, at - 256, 0, 1) : find(path.items[0], 0x13c, at + 256, 0, 1);
+    if (kill && kill.count) sink.add(0x13b, kill.values.map((v) => v | 0));
+    const spawn = find(path.items[0], dir === 2 ? 0x13c : 0x13b, at, 0, 1);
+    if (spawn && spawn.count) sink.add(0x13c, spawn.values.map((v) => v | 0));
   }
 
   /** FUN_80022224: 800608D8 = item 1 of the current path, 800608DC = its item `n` (1 or 2; 0 is the path itself). */

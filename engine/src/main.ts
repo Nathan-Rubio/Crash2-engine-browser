@@ -188,7 +188,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
   }
   let player: Player | null = null;
   if (camera && program) {
-    player = new Player(nsf, nsd, program);
+    player = new Player(nsf, nsd, program, camera);
     if (!player.alive) player = null;
   }
   view.load({ worlds, pages, start, camera, player, layers });

@@ -1,13 +1,14 @@
-// Crash himself on the developer page: the level's GOOL runtime (gool/runtime.ts) with the player spawned from his
-// entity and the entities of his starting zone, stepped once per game frame with the pad held from the keyboard. Each
+// Crash himself on the developer page: the level's GOOL runtime (gool/runtime.ts), stepped once per game frame with
+// the pad held from the keyboard. Entities spawn and go through the game's spawn queue (gool/spawnqueue.ts) as the
+// game camera passes the points of its paths; without a game camera only the start zone and its neighbours spawn. Each
 // frame the game camera's zone becomes g_currentZone (800608CC: the camera keeps it in the game, and collision works
 // from its neighbours), its path yaw becomes 80060914 (the pad steers relative to it), and its position and angles
 // g_cameraPos / g_cameraRot, as main_loop has them.
 // The objects the runtime queued for drawing each frame come out of draws() (objmesh.ts) for the view.
-// Not done yet: the spawn queue (8001A23C: entities spawn and go as zones come near; here only the start zone and its
-// neighbours spawn, once).
 import type { Nsf } from "./nsf.ts";
 import { G, GoolRuntime } from "./gool/runtime.ts";
+import { SpawnQueue } from "./gool/spawnqueue.ts";
+import type { GameCamera } from "./gamecamera.ts";
 import { objectDraws, type ObjectDraw } from "./objmesh.ts";
 
 /** The pad's held-word bits (pad_update 800158E0). */
@@ -21,14 +22,17 @@ export class Player {
   private readonly nsf: Nsf;
   private readonly nsd: Uint8Array;
   private readonly exe: Uint8Array;
+  private readonly camera: GameCamera | null;
   private rt!: GoolRuntime;
+  private queue!: SpawnQueue;
   private obj = 0;
   private zones = new Map<number, number>();
 
-  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array) {
+  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, camera: GameCamera | null = null) {
     this.nsf = nsf;
     this.nsd = nsd;
     this.exe = exe;
+    this.camera = camera;
     this.restart();
   }
 
@@ -37,13 +41,38 @@ export class Player {
     return this.obj !== 0 && this.rt.ram.r32(G.player) === this.obj && this.rt.ram.r32(this.obj + 4) === 3;
   }
 
-  /** A fresh runtime: Crash from his entity (the first zone that has it), then his zone's entities. */
+  /**
+   * A fresh runtime. With the game camera: the camera starts again on the level's spawn record, and its path's spawn
+   * lists bring the entities (camera_set_path 800200A8 → entity_spawn_queue_run 8001A23C), Crash among them when the
+   * list has his entity. Otherwise, or when no list has him: Crash from his entity (the first zone that has it), then
+   * without a camera his zone's and its neighbours' entities.
+   */
   restart(): void {
     const rt = new GoolRuntime(this.nsf, this.nsd, this.exe);
     const ram = rt.ram;
     this.rt = rt;
+    this.queue = new SpawnQueue(rt);
     this.obj = 0;
     this.zones.clear();
+    if (this.camera) {
+      const queue = this.queue;
+      this.camera.spawns = {
+        add: (request, keys) => queue.add(request, keys),
+        killAll: () => queue.killAll(),
+        run: (zoneEid, only) => {
+          const z = this.zone(zoneEid);
+          // camera_set_path sets g_currentZone before it runs the queue
+          if (only === -1) ram.w32(G.currentZone, z);
+          queue.run(z, only);
+        },
+      };
+      this.camera.restart();
+      const p = ram.r32(G.player);
+      if (p && ram.r32(p + 4) === 3) {
+        this.obj = p;
+        return;
+      }
+    }
     const entities = (z: number) => ram.r32(ram.r32(z + 0x10) + 0x18c);
     let start = 0;
     for (const e of this.nsf.entries.values()) {
@@ -58,7 +87,7 @@ export class Player {
       }
       if (this.obj) break;
     }
-    if (!start) return;
+    if (!start || this.camera) return;
     ram.w32(G.currentZone, start);
     // the start zone and its neighbours (header +0x194, the first 8), which the game's spawn queue (8001A23C) draws from
     const near = [start];
@@ -97,6 +126,11 @@ export class Player {
     }
     rt.physics.setPad(held);
     rt.frame();
+  }
+
+  /** The spawn queue (for the tests). */
+  get spawnQueue(): SpawnQueue {
+    return this.queue;
   }
 
   /** The level's GOOL runtime (for the tests). */

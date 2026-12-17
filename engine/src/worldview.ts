@@ -249,7 +249,8 @@ export class WorldView {
     this.pitch = -0.3;
     this.roll = 0;
     this.target.splice(0, 3, ...this.start.map((v) => Math.round(v * 256)));
-    this.camera?.restart();
+    // the player's restart starts the game camera again too, feeding its spawn lists to the new runtime
+    if (!this.player) this.camera?.restart();
     if (this.player) {
       this.player.restart();
       this.target.splice(0, 3, ...this.player.position());

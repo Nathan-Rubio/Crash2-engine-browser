@@ -48,8 +48,12 @@ Solid objects ported (section "Solid objects and touches"; `engine/src/gool/soli
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
 spins enemies.
-Next: the entity spawn queue (8001A23C); the world probes of opcode 0x43 (sub-ops 1-6); turned (kind 1) solid boxes;
-fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes.
+Entity spawn queue ported (section "The entity spawn queue"; `engine/src/gool/spawnqueue.ts` and the walk in
+`gamecamera.ts`, checked on every level by `engine/test/spawns.ts`): entities spawn and go as the game camera passes
+the points of its paths, Crash himself from the start path's list.
+Next: the world probes of opcode 0x43 (sub-ops 1-6); turned (kind 1) solid boxes; the checkpoint restore
+(level_restore_checkpoint? 8002F6C8); fog and the zone render modes; camera modes 4, 8, 10 and the special follow
+modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -113,7 +117,10 @@ fog and the zone render modes; camera modes 4, 8, 10 and the special follow mode
 | 800309A8 / 8002A8D0 | obb_world_box / solid_box_height | a turned (kind 1) solid's world box; a solid's top or bottom over a point (kind 1 not ported) |
 | 8002CB1C / 8002CC50 | wall_map_stamp_outline / collide_object_walls_turned? | a solid's footprint outline every 8 cells; walls of turned solids (not ported) |
 | 8001E5FC | value_approach | a toward b by a step |
-| 8001A23C | entity_spawn_queue_run | the spawn/kill queue (80063020, count 8005F3B8): 0x13C spawns from the current zone's first 8 neighbours, 0x13B kills |
+| 8001A23C | entity_spawn_queue_run(zone, only) | runs the spawn/kill queue (8006302C, 12-byte entries, count 8005F3B8); see "The entity spawn queue" |
+| 8001A054 / 8001A014 / 8001A13C | spawn_queue_add / spawn_queue_kill_all / camera_point_queue_spawns | filling the queue from a camera path point's lists 0x13C / 0x13B |
+| 800217F8 | camera_point_lists_208? | the same walk for lists 0x208 / 0x209 (FUN_80021900; not ported, not traced) |
+| 8002F6C8 | level_restore_checkpoint? | kills everything queued, restores g_entityFlags from a saved record, camera_set_path to the saved place, puts the player back (not ported) |
 | 8001AA80 | gool_object_transform | an object's model matrix and scale into its data block, by draw kind (table 8005B650) |
 | 8004400C / 80044178 / 8004427C / 80044334 | mat_build_zx / mat_build_yxy / mat_build_yxz / mat_build_zxy | the matrix builders (asm; see "Object models and drawing") |
 | 8004408C | mat_apply_scale | (object scale × model scale) >>> 12 on the matrix columns (asm, commented in Ghidra) |
@@ -684,6 +691,43 @@ enemies react to a spin. The rest are out of reach (other crates or the level in
 Crash in its riding state, so the test cannot drop him onto the crates). In the browser (level 23) Crash lands on a crate and walks into
 a crate stack and stops against it. Not checked against DuckStation yet.
 
+## The entity spawn queue (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/spawnqueue.ts` and `gamecamera.ts`, checked on every level by `engine/test/spawns.ts`)
+
+**Entities come and go with the camera, not with zones.** Each camera path (item 0) has two keyed lists per point:
+0x13C, the entities to spawn when the camera reaches that point going toward the path's end, and 0x13B, the ones to
+kill when it leaves that point going toward the end (kind 0x13, 4-byte elements). An element is a key: byte 0 = which
+of the current zone's neighbours (header +0x194, the first 8 only), bytes 1-2 = the entity ID (g_entityFlags index),
+byte 3 = the entity's index in that zone.
+
+**camera_set_path (800200A8)**, when anything changes and the new zone has worlds (header +0 ≠ 0): from the old point
+(800608E8) to the new one it calls camera_point_queue_spawns (8001A13C) for each point passed. A new path, or a jump
+farther than the way from either end of the path, first marks every queued entity for killing (spawn_queue_kill_all
+8001A014) and walks again from the nearer end, so the entities still listed are marked to spawn again and stay. Then
+entity_spawn_queue_run(…, 0x13B) runs the kills, and after the camera has moved, entity_spawn_queue_run(g_currentZone,
+−1) runs everything.
+- **camera_point_queue_spawns(path, progress, dir)**: going toward the end (dir 2), the previous point's 0x13B list is
+  queued as kills and this point's 0x13C list as spawns; going back (dir 1), the next point's 0x13C list as kills and
+  this point's 0x13B list as spawns. Lookups are entity_property_find mode 1 (exact key).
+- **spawn_queue_add (8001A054)**, last key first: an entry for the same entity (key & 0xFFFF00) takes the new key and
+  request; otherwise an entry [key, 0, request] goes on the end. Queue 8006302C, 12-byte entries, count 8005F3B8.
+- **entity_spawn_queue_run (8001A23C)**, last entry first: sets 8006CDF0 = 0, 8006CDF8 = 0, 8006CDF4 = 0x19000. A kill
+  (0x13B) of an entity that is out (flags & 1) kills its object (found by gool_find_by_entity 80019FA0 when the entry
+  has none) with event 0x1A00, unless +0xAC & 0x1000000 or +0x100 & 0x40000; the entry goes. A spawn (0x13C) of an
+  entity not out: entity_spawn on neighbour (byte 0) entity (byte 3); a failure removes the entry. Otherwise the entry
+  stays as done (request 0) with its object (or the one gool_find_by_entity finds).
+- The same walk handles lists 0x208 / 0x209 (camera_point_lists_208? 800217F8 → FUN_80021900): not ported.
+
+**Quirks the port keeps:** gool_find_by_entity searches lists 3 and 4 only, so when a spawn list names Crash's entity
+again its entry has no object. Some scripts let go of their entity (FflOC fireflies in level 27, DraFC in 0C clear
++0xB8): the entry keeps the object it had, or finds none when queued again, and the entity stays out.
+
+**On the disc** (`test/spawns.ts`: the game camera started on spawn record 0 and the player from its path's lists,
+then a stand-in walked through every entity of each level as test/camera.ts does, the objects run every frame with
+Crash held at the stand-in): every level's start list spawns its player object. 218,483 frames, 29,247 spawns, 27,864
+kills, the queue never longer than 46, no script faults. In the browser (level 23) Crash runs from the start zone into
+the next one: the two entities behind him go, those ahead come. The Node tests other than spawns.ts still spawn the
+start zone and its neighbours once.
+
 ## Zones and the game camera (checked 2026-12-15 in Ghidra; ported in `engine/src/gamecamera.ts`, run on all 38 levels by `engine/test/camera.ts`)
 
 **Zone header (ZDAT item 0)**: +0 world count, 0x30-byte world records from +4 (+0 WGEO EID; the sky dome first
@@ -713,8 +757,9 @@ v = a + ((((b − a)·f) >> 7) + 1 >> 1). Elements start at `elem` of the row.
 **camera_set_path (800200A8)**: clamps the progress to the path, records the old angles (80060918), and on a change
 sets the zone, path, progress, point count and mode; a new mode starts camera_rot_blend_start; then
 camera_select_settings, camera_path_place, 80060888 = 0x1AA, link masks from 0x176 on a path change. The camera's
-position and angles become the path's (camera_path_place), H = 0x130. (It also spawns the player and steps the SLST
-draw lists; not ported, as the view draws with the depth buffer.) zdat_level_start (8001F9C4) starts on spawn
+position and angles become the path's (camera_path_place), H = 0x130. It walks the path's spawn and kill lists (see
+"The entity spawn queue"). (It also steps the SLST draw lists, not ported as the view draws with the depth buffer,
+and spawns the player from 8006CB48 when no list did, not ported: every level's start list has him.) zdat_level_start (8001F9C4) starts on spawn
 record 0's zone and its path (spawn +4), progress 0.
 
 **camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
