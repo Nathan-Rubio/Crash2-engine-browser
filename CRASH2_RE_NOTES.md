@@ -61,7 +61,8 @@ Deaths and checkpoints ported (section "Deaths and checkpoints"; `engine/src/goo
 save record 0, Crash's deaths fade the screen out, restore the record (he is back at the crate or the start, the camera
 on the saved path, the entities as they were) and fade back in. g_updateMask now runs as the game's (0x0C01FFFF,
 g_updateMaskNext copied at frame_end).
-Next: turned (kind 1) solid boxes; fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes;
+Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
+Next: fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes;
 zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
 
 ### Named so far (Crash 2, in the Ghidra project)
@@ -123,8 +124,10 @@ zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
 | 8002C324 / 8002CA1C / 8002CA98 | solid_register / solid_pop / gool_frame_reset? | the solid list (pointers 8006CDFC, count 8006CB6C, next free 8006CB68, entries 8006CF7C) |
 | 8001A710 | object_contact(a, aBox, b, bBox) | +0x58 both ways (nearest wins), inset +0x128 → +0xA8 0x1000 |
 | 80030EC0 / 80030D98 | box_touches_box / point_in_box | the solid list's box tests |
-| 800309A8 / 8002A8D0 | obb_world_box / solid_box_height | a turned (kind 1) solid's world box; a solid's top or bottom over a point (kind 1 not ported) |
-| 8002CB1C / 8002CC50 | wall_map_stamp_outline / collide_object_walls_turned? | a solid's footprint outline every 8 cells; walls of turned solids (not ported) |
+| 800309A8 / 8002A8D0 | obb_world_box / solid_box_height | a turned (kind 1) solid's world box; a solid's top or bottom over a point |
+| 8002CB1C / 8002CC50 | wall_map_stamp_outline / collide_object_walls_turned | a solid's footprint outline every 8 cells; a turned solid's cuts in the wall map |
+| 8003EAD4 / 8002FFFC | points_rotate_translate / box_slice | points through a matrix (MVMVA, a shift) plus a translation; a turned box cut at a height (not yet set in Ghidra) |
+| 80030680 / 80030498 / 80030EC0 | point_in_quad / quad_plane_height / box_overlap_region | the turned-face tests of solid_box_height; 8002CC50's first test (not yet set in Ghidra) |
 | 8001E5FC | value_approach | a toward b by a step |
 | 8001A23C | entity_spawn_queue_run(zone, only) | runs the spawn/kill queue (8006302C, 12-byte entries, count 8005F3B8); see "The entity spawn queue" |
 | 8001A054 / 8001A014 / 8001A13C | spawn_queue_add / spawn_queue_kill_all / camera_point_queue_spawns | filling the queue from a camera path point's lists 0x13C / 0x13B |
@@ -464,8 +467,7 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 `jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
 return handler runs, as at 8003AADC.
 
-**Not ported yet (kept to their stack effects; the test counts each call):** turned (kind 1) solid boxes in the
-object floors and walls (see "Solid objects and touches"), the analog stick and demo playback in pad_update 800158E0,
+**Not ported yet (kept to their stack effects; the test counts each call):** the analog stick and demo playback in pad_update 800158E0,
 sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0), the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
 warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
@@ -721,10 +723,10 @@ H − 1 (swimmers approach at 20000 per step with value_approach 8001E5FC and ge
 with the D-pad up/right/down/left and jumps): Crash lands and walks in all 30 normal levels (92 to 452 frames on the
 ground, 2,800 to 9,700 units from the start), walls stop him at times (levels 0C, 17, 1B, 24). In levels 02 (warp
 room, 32 spawn records), 07, 09 and 1C the start has no collision cell in its column at all (in 02, 1C even outside
-the start zone's box), so the start must be set up by code not ported yet; level 03 (Tiny) gets a known script loop:
-Taz3C's event 3 handler (@182) picks platforms (entities 100-108, TazOC) until one is in state 1 (state flag 8), but
-event 3 comes while they are still rising (state 4); who sends it depends on object-to-object collision (opcode 0x43),
-not ported (the solid objects did not change this: no event reaches Taz3C through gool_send_event). In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
+the start zone's box), so the start must be set up by code not ported yet. Level 03 (Tiny) used to end in a script
+loop (Taz3C's event 3 handler @182 picking a platform in state 1 while all were still rising); since the GOOL
+operations and deaths work (update mask 0x0C01FFFF, g_nextLevelId −1) no test meets it, and on 2026-12-17 it left
+test/known.ts: Tiny's 9 platforms rise (state 4), settle (state 1) and Taz3C goes on to state 2. In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
 edge, and falls into it otherwise (no object fills it).
 
 ## Solid objects and touches (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/solids.ts` and `collision.ts`, checked on every level by `engine/test/touch.ts`)
@@ -754,7 +756,7 @@ nearer object (vec_distance_approx 80030FEC); if b has +0x100 & 0x800 only b +0x
 **Object floors** (collide_object_floors 8002A554, in collide_floor_step 8002B164): solids with +0xAC & 0x20000 that
 the mover does not pass through, under x/z ± 0x4B00 from y to y + H; the limit is the candidate y + 0xF424 (plus the
 fall). The game's `& 0x400000 != 1` test never passes. The top comes from solid_box_height 8002A8D0 (kind 0 ported;
-kind 1 counted and skipped). Platforms that carry (+0xAC & 0x200000) have their own rules. Accepted: solid +0xA8 |=
+kind 1: see "Turned solid boxes"). Platforms that carry (+0xAC & 0x200000) have their own rules. Accepted: solid +0xA8 |=
 0x4000, data +0x48 = solid, result top + 1; the last box hit becomes a contact. In the floor step: object top ≥ world
 floor → status 1 (0x4001 when dc − 110 > 3) | 0x200000; standing on a 0x400000 platform lifts by 0x19000. So Crash
 stands on a crate at its box top + 2.
@@ -765,7 +767,7 @@ game bug kept: the x max uses the box's z max. Solids: walls on, +0xAC & 0x10000
 0x4000 (what the mover stands on), and GOOL header kind ≠ 0xE (or below it). The target cell bit is cleared, the box
 less its inset is stamped (wall_map_stamp_box 8002CB68) and, when contacts are on, its footprint outline every 8 cells
 (wall_map_stamp_outline 8002CB1C → 8003CBF0). Contact when the target bit is set, or (kind 0) the mover's box
-overlaps. Kind 1 boxes go through 8002CC50 (counted, not ported).
+overlaps. Kind 1 boxes go through 8002CC50 (see "Turned solid boxes").
 
 **Object ceilings** (collide_ceiling_scan 8002B57C): solids with +0xAC & 0x8000000, not +0xA8 & 0x4000. The lowest
 bottom below the world ceiling gives both objects +0xA8 |= 0x80; event 0x1700 (argument 0x6400) goes to the solid if
@@ -783,6 +785,52 @@ nearest the starts are landed on at their top + 2, 38 of them react (bounce stat
 enemies react to a spin. The rest are out of reach (other crates or the level in the way; in levels 1D and 22 the polar bear (BerOC) puts
 Crash in its riding state, so the test cannot drop him onto the crates). In the browser (level 23) Crash lands on a crate and walks into
 a crate stack and stops against it. Not checked against DuckStation yet.
+
+## Turned solid boxes (checked 2026-12-17 in Ghidra headless; ported in `engine/src/gool/solids.ts` and `collision.ts`, checked on every level by `engine/test/turned.ts`)
+
+Kind 1 entries of the solid list (0x11 words: the local box at +8, the position at +0x20, the world box from
+obb_world_box at +0x2C) are boxes turned with the object's matrix (data +0, 3x3 shorts, which may carry the scale).
+Only 6 animations on the disc have them, one box in one frame each: Pl13V / Pl23V (TazOC, Tiny's platforms in 03),
+Pl1aV (PlatC, the sinking platforms of 0A, 0D, 23), Is1eV (SmasC, 0E, 11, 13) and Ra1kV (RivOC, 19, 20, 21).
+
+**Corners** (FUN_8003EAD4(out, in, matrix, translation, 8, 4)): the 8 corners (x0 y0 z0) (x0 y1 z0) (x1 y1 z0)
+(x1 y0 z0) (x0 y0 z1) (x0 y1 z1) (x1 y1 z1) (x1 y0 z1), each >> 4 into V0 (16 bits each), MVMVA (sf 1, rotation, no
+translation, IR held to 16 bits), << 4, plus the position. The faces are corner lists at 8005BBB8 (5674 6237 2103 1540
+1265 4730); the edge from each face corner to the next is at 8005BC98 (bytes: the 12 edges are those of faces 0-3).
+
+**Heights** (solid_box_height 8002A8D0, kind 1): the world box must pass the same y, lo / hi and x/z tests as a kind 0
+box (no inset). Then, for each face in order: its winding in x/z (((c1.z − c0.z) >> 7)·((c2.x − c0.x) >> 7) −
+((c1.x − c0.x) >> 7)·((c2.z − c0.z) >> 7)) must be < 0 for a top, > 0 for a bottom; the query box's x/z centre must
+lie in the face's x/z outline (FUN_80030680, all in >> 7 units around the face's average x, z: the outline's crossings
+of the row sorted and taken in pairs); FUN_80030498 gives the face's height there (the first two edges spanning the
+row give a point each, the height is interpolated between them in x) and the result is height · 0x80 + the face's
+average y, then held to the query's y range and lo / hi (NONE when outside: no other face is tried). A top found with
+a slope address (the floor test passes solid +0x9C when the solid has +0xAC & 0x200; the ceiling scan and FUN_80028A28
+pass 0) also writes the face's lowest corner from the face's centre there (x, y, z; the middle of the lowest edge when
+two corners share the lowest y; x = z = 0 when three do).
+
+**Walls** (collide_object_walls_turned 8002CC50(entry, region, centre, contacts), from collide_object_walls 8002DCE4
+for kind 1 solids that pass its tests): FUN_80030EC0 tests the region against the world box; the corners are cut
+(box_slice FUN_8002FFFC) at the region's bottom, middle and top (each held to the world box's y range; bottom, then
+middle, then top, a height equal to the one before skipped). A cut: each of the 12 edges strictly crossing the
+height gives a point; each face joins two of its points or corners lying on the plane into a side (an edge lying in
+the plane is taken once; a face touching the plane at one corner only ends the cut with 1 side). Cuts with 3 or more
+sides go into the wall map: the cells (0x800, around the centre) of the sides' ends; with contacts off the cut must
+reach the 32 × 32 map, with them on the map less 16 cells on each side (and the outline is stamped over that range).
+Each side is walked row by row (Bresenham), each row keeping its leftmost and rightmost cell (held to −1..32; a side
+walked mostly across records a row's cells only as it enters and leaves it), and with contacts on every 8th cell of
+the walk inside the x range gets the footprint outline (wall_map_stamp_outline 8002CB1C; the last cell walked is
+stamped at the end when the count did not reach it; a flat side stamps every 8 cells and its end). Then each row is
+filled between its two cells (held to 0..31). Contacts are made by collide_object_walls as for kind 0 (the target
+cell set).
+
+**On the disc** (`test/turned.ts`: for every entity whose object registers a kind 1 box, at most 4 per level, the
+player warped in, the entity spawned where the level puts it and Crash moved there; TazOC objects are made by Taz3C,
+not entities, so they are not in it): Crash dropped on 29 objects lands on all 29 at the height the floor test found +
+2, never inside the box; walking into them he is stopped by 9 (PlatC) and never gets inside; the 20 others he cannot
+walk to (water or a pit before them). Level 03 runs 1500 frames with Tiny's platforms registering their boxes and no
+script fault. In the browser (level 23) Crash dropped onto a sewer platform (PlatC) stands on it and sinks with it.
+Not checked against DuckStation yet.
 
 ## Deaths and checkpoints (checked 2026-12-17 in Ghidra headless; ported in `engine/src/gool/runtime.ts`, checked on every level by `engine/test/death.ts`)
 

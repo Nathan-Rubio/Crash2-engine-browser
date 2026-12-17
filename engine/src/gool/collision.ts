@@ -5,10 +5,10 @@
 // Crash 2's changes. The context record the game keeps at 80067FE4 (leaf cache, query box, results) lives here.
 // The solid objects (the list solids.ts keeps, filled by FUN_8002C324) take part in the floor (8002A554), the walls
 // (8002D6E4) and the ceiling (8002B57C), and make the contacts (FUN_8001A710) the scripts read in +0x58.
-// Not ported yet (counted): the path-grid slide (FUN_8002E884) for camera paths whose property 0x185 has 0x20000;
-// the floor and wall tests of turned (kind 1) boxes.
+// Turned (kind 1) solids: their faces' heights in solids.ts, their cuts in the wall map here (8002CC50).
+// Not ported yet (counted): the path-grid slide (FUN_8002E884) for camera paths whose property 0x185 has 0x20000.
 import type { GoolRuntime } from "./runtime.ts";
-import { boxesOverlap } from "./solids.ts";
+import { boxesOverlap, sliceBox } from "./solids.ts";
 
 const NONE = -999999999; // the game's "nothing found" (0xC4653601)
 const CTX = 0x80067fe4 | 0; // the collision context (only +0x1040, the solid floor, is read outside this file)
@@ -370,7 +370,8 @@ export class WorldCollision {
       const e = solids.entry(i);
       const s = ram.r32(e + 4);
       // (the game's test of +0xAC & 0x400000 against 1 here never passes, so the limit always applies)
-      const top = solids.boxHeight(e, q, true, true, best, limit);
+      // (a solid with +0xAC & 0x200 gets the slope of a turned face it is stood on at +0x9C)
+      const top = solids.boxHeight(e, q, true, true, best, limit, ram.r32(s + 0xac) & 0x200 ? s + 0x9c : 0);
       if (top === NONE) continue;
       last = e;
       if (!(ram.r32(s + 0xac) & 0x20000) || this.passesThrough(obj, s)) continue;
@@ -445,13 +446,12 @@ export class WorldCollision {
           const xb = cellTrunc(box[3] - inset - cur[0]), zb = cellTrunc(box[5] - inset - cur[2]);
           this.stampBox(xa, za, xb, zb, true);
           if (!contacts) continue;
-          const fp = (x: number, z: number) => { if (Math.abs(x) < 32 && Math.abs(z) < 32) this.stamp(x, z); };
-          for (let x = xa; x < xb; x += 8) fp(x, za);
-          for (let z = za; z < zb; z += 8) fp(xb, z);
-          for (let x = xb; xa < x; x -= 8) fp(x, zb);
-          for (let z = zb; za < z; z -= 8) fp(xa, z);
+          for (let x = xa; x < xb; x += 8) this.outline(x, za);
+          for (let z = za; z < zb; z += 8) this.outline(xb, z);
+          for (let x = xb; xa < x; x -= 8) this.outline(x, zb);
+          for (let z = zb; za < z; z -= 8) this.outline(xa, z);
         } else {
-          rt.count("solid objects: turned boxes as walls (FUN_8002CC50)");
+          this.turnedWalls(e, region, cur, contacts);
         }
         const hit = this.wallMap[row] & bit;
         if (contacts && hit) {
@@ -462,6 +462,172 @@ export class WorldCollision {
       if (kind === 0 && contacts && boxesOverlap(own, box)) solids.contact(obj, own, s, box);
     }
     this.wallMap[row] |= kept;
+  }
+
+  /** wall_map_stamp_outline (8002CB1C): the footprint at cell (x, z) when it is within 32 cells of the centre. */
+  private outline(x: number, z: number): void {
+    if (Math.abs(x) < 32 && Math.abs(z) < 32) this.stamp(x, z);
+  }
+
+  /**
+   * collide_object_walls_turned (8002CC50): a turned (kind 1) solid in the wall map. When its world box (+0x2C)
+   * meets the region searched (FUN_80030EC0), the box is cut at the region's bottom, middle and top (each held to the
+   * box's own height range; FUN_8002FFFC) and every cut with 3 or more sides goes into the map as filled rows.
+   */
+  private turnedWalls(e: number, region: number[], cur: number[], contacts: boolean): void {
+    const solids = this.rt.solids;
+    const w = solids.worldBox(e);
+    if (!(region[1] <= w[4] && w[1] < region[4] && w[0] < region[3] && w[2] < region[5] && region[0] <= w[3] && region[2] <= w[5])) return;
+    const corners = solids.turnedCorners(e);
+    let top = region[4];
+    let y = region[1];
+    let mid = (top + y) >> 1;
+    if (w[4] < top) top = w[4];
+    if (y < w[1]) y = w[1];
+    if (w[4] < mid) mid = w[4];
+    if (mid < w[1]) mid = w[1];
+    for (;;) {
+      this.turnedSlice(sliceBox(y, corners), cur, contacts);
+      if (y === top) break;
+      y = y === mid ? top : mid;
+    }
+  }
+
+  /**
+   * One cut of 8002CC50: each side is walked across the 32 map rows (Bresenham, in 0x800 cells around `cur`), each
+   * row keeping the leftmost and rightmost cell it touches, then the rows are filled between the two. With contacts
+   * on, the footprint outline is stamped every 8 cells along the sides (over 16 cells more on each edge of the map).
+   */
+  private turnedSlice(segs: number[][], cur: number[], contacts: boolean): void {
+    if (segs.length <= 2) return;
+    let maxX = segs[0][0], minX = maxX, maxZ = segs[0][2], minZ = maxZ;
+    for (const sg of segs) {
+      for (const k of [0, 3]) {
+        minX = Math.min(minX, sg[k]);
+        maxX = Math.max(maxX, sg[k]);
+        minZ = Math.min(minZ, sg[k + 2]);
+        maxZ = Math.max(maxZ, sg[k + 2]);
+      }
+    }
+    const hx = cellTrunc(maxX - cur[0]), hz = cellTrunc(maxZ - cur[2]);
+    const lx = cellTrunc(minX - cur[0]), lz = cellTrunc(minZ - cur[2]);
+    let xLo: number, zLo: number, xHi: number, zHi: number;
+    if (!contacts) {
+      if (!(hx + 16 >= 0 && hz + 16 >= 0 && lx + 16 < 32 && lz + 16 < 32)) return;
+      xLo = zLo = 0;
+      xHi = zHi = 31;
+    } else {
+      if (!(hx + 32 >= 0 && hz + 32 >= 0 && lx < 32 && lz < 32)) return;
+      xLo = zLo = -16;
+      xHi = zHi = 47;
+    }
+    const lo = new Int8Array(32).fill(33);
+    const hi = new Int8Array(32).fill(-2);
+    const rec = (row: number, x: number) => {
+      const v = Math.max(-1, Math.min(32, x));
+      if (v < lo[row]) lo[row] = v;
+      if (hi[row] < v) hi[row] = v;
+    };
+    const NOTHING = 0x3039;
+    for (const sg of segs) {
+      let x0 = cellTrunc(sg[0] - cur[0]) + 16, z0 = cellTrunc(sg[2] - cur[2]) + 16;
+      let x1 = cellTrunc(sg[3] - cur[0]) + 16, z1 = cellTrunc(sg[5] - cur[2]) + 16;
+      if (z1 < z0) [x0, z0, x1, z1] = [x1, z1, x0, z0];
+      if (!(z0 <= zHi && zLo <= z1)) continue;
+      const dz = z1 - z0;
+      if (dz === 0) {
+        if (z0 >>> 0 < 32) {
+          rec(z0, x0);
+          rec(z0, x1);
+        }
+        if (contacts) {
+          let a = Math.min(x0, x1), b = Math.max(x0, x1);
+          if (a <= xHi && xLo <= b) {
+            if (a < xLo) a = xLo;
+            if (xHi < b) b = xHi;
+            let x = a;
+            do {
+              this.outline(x - 16, z0 - 16);
+              x += 8;
+            } while (x <= b);
+            if (x !== b) this.outline(b - 16, z0 - 16);
+          }
+        }
+        continue;
+      }
+      const sx = x1 < x0 ? -1 : 1;
+      const adx = Math.abs(x1 - x0);
+      const zEnd = Math.min(z1, zHi);
+      let x = x0, z = z0;
+      let pending = NOTHING, pendingZ = 0, countdown = 0;
+      const touch = () => {
+        if (!contacts || x < xLo || xHi < x) return;
+        if (--countdown < 1) {
+          countdown = 8;
+          this.outline(x - 16, z - 16);
+          pending = NOTHING;
+        } else {
+          pending = x;
+          pendingZ = z;
+        }
+      };
+      if (dz < adx) {
+        // mostly across: a row's first and last cells are recorded as the walk enters and leaves it
+        const step = dz * 2, both = (dz - adx) * 2;
+        let err = step - adx;
+        while (z < zLo) {
+          if (err > 0) {
+            z++;
+            err += both;
+          } else err += step;
+          x += sx;
+        }
+        if (z >>> 0 < 32) rec(z, x);
+        const stop = x1 + sx;
+        walk: do {
+          for (;;) {
+            touch();
+            if (err < 1) break;
+            err += both;
+            if (z >>> 0 < 32) rec(z, x);
+            x += sx;
+            if (x === stop) break walk;
+            z++;
+            if (zEnd < z) break walk;
+            if (z >>> 0 < 32) rec(z, x);
+          }
+          x += sx;
+          err += step;
+        } while (x !== stop);
+      } else {
+        const step = adx * 2, both = (adx - dz) * 2;
+        let err = step - dz;
+        while (z < zLo) {
+          if (err > 0) {
+            x += sx;
+            err += both;
+          } else err += step;
+          z++;
+        }
+        do {
+          if (z >>> 0 < 32) rec(z, x);
+          touch();
+          if (err > 0) {
+            x += sx;
+            err += both;
+          } else err += step;
+          z++;
+        } while (z <= zEnd);
+      }
+      if (contacts && pending !== NOTHING) this.outline(pending - 16, pendingZ - 16);
+    }
+    for (let r = 0; r < 32; r++) {
+      let a = lo[r], b = hi[r];
+      if (b < -1) continue;
+      if (a < 0 && b >= 0) a = 0;
+      if (b > 31 && a < 32) b = 31;
+      if (a >>> 0 < 32 && b >>> 0 < 32) this.wallMap[r] |= (0xffffffff >>> a) & (-1 << (31 - b));
+    }
   }
 
   // ---- walls (8002DE08) ----
