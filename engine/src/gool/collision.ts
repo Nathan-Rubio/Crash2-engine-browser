@@ -660,6 +660,255 @@ export class WorldCollision {
     return world;
   }
 
+  // ---- opcode 0x43's probes (gool_op_collision 80038700 sub-ops 1, 3 and 6) ----
+
+  /** FUN_80030CD8 (through FUN_80030D74): is p inside the zone's octree box (item 1: origin, size, in units of 256)? */
+  private inOctree(zone: number, p: number[]): boolean {
+    const ram = this.rt.ram;
+    const c = ram.r32(zone + 0x14);
+    const o = (i: number) => ram.r32(c + 4 * i);
+    return (o(0) << 8) <= p[0] && (o(1) << 8) <= p[1] && (o(2) << 8) <= p[2] &&
+      p[0] < (o(0) + o(3)) * 0x100 && p[1] < (o(1) + o(4)) * 0x100 && p[2] < (o(2) + o(5)) * 0x100;
+  }
+
+  /**
+   * FUN_8003DA00 (asm): the octree leaf holding p. Mode bit 0: on a solid leaf p.y becomes its top, on an empty one
+   * its bottom − 1 (else the same with p.z and the leaf's near side − 1); bit 3 lets leaves of class 6 and 8 count as
+   * empty. Returns the leaf value, or 0 for empty.
+   */
+  private probe(c: number, p: number[], mode: number): number {
+    const ram = this.rt.ram;
+    let x = (ram.r32(c) << 8) - p[0], y = (ram.r32(c + 4) << 8) - p[1], z = (ram.r32(c + 8) << 8) - p[2];
+    let sx = ram.r32(c + 0xc) << 8, sy = ram.r32(c + 0x10) << 8, sz = ram.r32(c + 0x14) << 8;
+    const dx = ram.u16(c + 0x1e), dy = ram.u16(c + 0x20), dz = ram.u16(c + 0x22);
+    let v = ram.u16(c + 0x1c);
+    for (let depth = 0; ; depth++) {
+      const empty = () => {
+        if (mode & 1) p[1] = (y - 1 + p[1]) | 0;
+        else p[2] = (z - 1 + p[2]) | 0;
+        return 0;
+      };
+      if (v === 0) return empty();
+      if (v & 1) {
+        if (mode & 8 && ((v & 0xe) === 6 || (v & 0xe) === 8)) return empty();
+        if (mode & 1) p[1] = (y + sy + p[1]) | 0;
+        else p[2] = (z - 1 + p[2]) | 0;
+        return v;
+      }
+      const bx = depth < dx ? 1 : 0, by = depth < dy ? 1 : 0, bz = depth < dz ? 1 : 0;
+      sx >>>= bx;
+      sy >>>= by;
+      sz >>>= bz;
+      const ix = (x + sx) | 0, iy = (y + sy) | 0, iz = (z + sz) | 0;
+      const fx = ix < 0 ? 1 : 0, fy = iy < 0 ? 1 : 0, fz = iz < 0 ? 1 : 0;
+      if (fx) x = ix;
+      if (fy) y = iy;
+      if (fz) z = iz;
+      v = ram.u16(c + v + (((fx << by) << bz) + (fy << bz) + fz) * 2);
+    }
+  }
+
+  /** The probe in the first collision neighbour of the current zone holding p, again until it finds a leaf or no zone. */
+  private probeZones(p: number[], mode: number): number {
+    const ram = this.rt.ram;
+    const h = this.header(ram.r32(0x800608cc | 0));
+    for (;;) {
+      let found = false, v = 0;
+      for (let i = 0; i < ram.r32(h + 0x190); i++) {
+        if (!(ram.r32(h + 0x1b4 + 4 * i) & 4)) continue;
+        const z = this.rt.resolve(h + 0x194 + 4 * i);
+        if (this.inOctree(z, p)) {
+          found = true;
+          v = this.probe(ram.r32(z + 0x14), p, mode);
+          break;
+        }
+      }
+      if (!found) return 0;
+      if (v) return v;
+    }
+  }
+
+  /**
+   * FUN_80028A28 (sub-op 1): the floor under p: the octree leaf (mode 9) or the highest solid object top (+0xAC &
+   * 0x20000) at most p's height within 20000 across, whichever is higher. p.y becomes the floor; returns the leaf value
+   * or the object.
+   */
+  groundFollow(p: number[]): number {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const [x, y, z] = p;
+    const cell = this.probeZones(p, 9);
+    const solids = rt.solids;
+    if (solids.count <= 0) return cell;
+    let best = NONE, obj = 0;
+    const q = [x - 20000, y, z - 20000, x + 20000, y, z + 20000];
+    for (let i = 0; i < solids.count; i++) {
+      const e = solids.entry(i);
+      const o = ram.r32(e + 4);
+      if (!(ram.r32(o + 0xac) & 0x20000)) continue;
+      const h = solids.boxHeight(e, q, true, false, best, y);
+      if (h !== NONE) {
+        best = h;
+        obj = o;
+      }
+    }
+    if (!obj) return cell;
+    if (cell && best < p[1]) return cell;
+    p[1] = best;
+    return obj;
+  }
+
+  /** A solid entry's box as the probes read it: +0x2C for kind 1 entries, else +8. */
+  private solidBox(e: number): number[] {
+    const ram = this.rt.ram;
+    const at = (ram.r32(e) & 7) === 1 ? e + 0x2c : e + 8;
+    return [0, 1, 2, 3, 4, 5].map((i) => ram.r32(at + 4 * i));
+  }
+
+  /** FUN_800289C4: the object's light (+0x22) from a light code 0x30-0x3F (FUN_80028968, bytes at 8005BBA8), or 0. */
+  private setLight(obj: number, code: number, ease: boolean): void {
+    const ram = this.rt.ram;
+    const v = (code - 0x30) >>> 0 < 0x10 ? 0x1000 - ram.u8at((0x8005bb78 | 0) + code) * 0x14 : 0;
+    ram.w16(obj + 0x22, ease ? WorldCollision.approach(ram.s16(obj + 0x22), v, 0x100) : v);
+  }
+
+  /**
+   * FUN_80028C48 (sub-op 1 for the player and its children): the floor under p (mode 1) or a solid object top within
+   * 35000 across (objects with +0xAC & 0x40020000 = 0x20000), and from it the shade (+0x118) of the object's parent
+   * (FUN_8002890C: the table at 8005BB68 by the leaf's bits 10-13, or the object's own +0x118; + 0x18 without
+   * +0x100 & 0x10).
+   */
+  playerGround(obj: number, p: number[]): number {
+    const rt = this.rt;
+    const ram = rt.ram;
+    if (!(ram.r32(obj + 0xac) & 0x4000000)) return 0;
+    const [x, y, z] = p;
+    let found = this.probeZones(p, 1);
+    let onObject = false;
+    const solids = rt.solids;
+    if (solids.count > 0) {
+      let best = NONE, cand = 0, hit = 0;
+      for (let i = 0; i < solids.count && !hit; i++) {
+        const e = solids.entry(i);
+        const o = ram.r32(e + 4);
+        if ((ram.r32(o + 0xac) & 0x40020000) !== 0x20000) continue;
+        const b = this.solidBox(e);
+        if (!(b[0] - 35000 <= x && x <= b[3] + 35000 && b[2] - 35000 <= z && z <= b[5] + 35000)) continue;
+        if (p[1] <= b[4] && b[1] <= p[1]) {
+          p[1] = b[4];
+          hit = o;
+        } else if (best < b[4] && b[4] <= y) {
+          best = b[4];
+          cand = o;
+        }
+      }
+      if (hit) {
+        onObject = true;
+        found = hit;
+      } else if (cand && (found === 0 || p[1] <= best)) {
+        p[1] = best;
+        onObject = true;
+        found = cand;
+      }
+    }
+    const parent = ram.r32(obj + 0x44);
+    let value: number;
+    if (!found) value = ram.r32(0x8005bb68 | 0);
+    else if (onObject) value = ram.r32(found + 0x118);
+    else value = ram.r32((0x8005bb68 | 0) + ((found & 0x3c00) >> 10) * 4);
+    if (ram.r32(parent + 0xac) & 0x4000000) ram.w32(parent + 0x118, (ram.r32(parent + 0x100) & 0x10 ? 0 : 0x18) + value);
+    return found;
+  }
+
+  /**
+   * FUN_80028FE0 (sub-ops 2-5; the disc uses 3): the leaf or solid object under (mode bit 0) or behind (bit 1) the
+   * point 25000 above the object, and from it the object's light (+0x22, eased when `ease`), and its parent's with
+   * mode bit 2. The found leaf / object is not kept by the opcode.
+   */
+  groundLight(obj: number, pos: number[], mode: number, ease: boolean): number {
+    const rt = this.rt;
+    const ram = rt.ram;
+    if (!(ram.r32(obj + 0xac) & 0x4000000) || (mode & 4 && !(ram.r32(ram.r32(obj + 0x44) + 0xac) & 0x4000000))) return 0;
+    const x = pos[0], y = (pos[1] + 25000) | 0, z = pos[2];
+    const q = [x, y, z];
+    let found = this.probeZones(q, mode & 3);
+    let best = NONE, cand = 0, onObject = false;
+    const solids = rt.solids;
+    if (solids.count > 0) {
+      let hit = 0;
+      for (let i = 0; i < solids.count && !hit; i++) {
+        const e = solids.entry(i);
+        const o = ram.r32(e + 4);
+        if (o === obj || ram.r32(o + 0x138) === 0xffff) continue;
+        const b = this.solidBox(e);
+        let top: number, below: boolean;
+        if (!(mode & 1)) {
+          if (!(mode & 2 && b[0] <= x && x <= b[3] && b[1] <= y && y <= b[4])) continue;
+          top = b[5];
+          if (!(b[5] < q[2] || q[2] < b[2])) {
+            q[2] = b[2];
+            hit = o;
+            continue;
+          }
+          below = z < b[5];
+        } else {
+          if (!(b[0] <= x && x <= b[3] && b[2] <= z && z <= b[5])) continue;
+          top = b[4];
+          if (q[1] <= b[4] && b[1] <= q[1]) {
+            q[1] = b[1];
+            hit = o;
+            continue;
+          }
+          below = y < b[4];
+        }
+        if (best < top && !below) {
+          best = top;
+          cand = o;
+        }
+      }
+      if (hit) {
+        found = hit;
+        onObject = true;
+      } else if (cand) {
+        let take: boolean;
+        if (!(mode & 1)) take = (mode & 2) !== 0 && !(found !== 0 && best < q[2]);
+        else take = !(found !== 0 && best < q[1]);
+        if (take) {
+          found = cand;
+          onObject = true;
+        }
+      }
+    }
+    let code = -1;
+    if (found) {
+      if (!onObject) {
+        code = (found & 0x3f0) >> 4;
+        if ((code - 0x30) >>> 0 > 0xf) code = -1;
+      } else {
+        code = ram.r32(found + 0x138);
+        if (code < 0) {
+          code = -code;
+          ease = false;
+        }
+      }
+    }
+    this.setLight(obj, code, ease);
+    if (mode & 4) this.setLight(ram.r32(obj + 0x44), code, ease);
+    return found;
+  }
+
+  /** FUN_800294B4 (sub-op 6): the object's light from its entity's property 0xF2 (bits 4-9 a light code). */
+  entityLight(obj: number): void {
+    const ram = this.rt.ram;
+    const entity = ram.r32(obj + 0xf0);
+    if (!entity) return;
+    const v = this.rt.propInt(entity, 0xf2);
+    if ((v & 0xffff) === 0xffff) return;
+    let code = (v & 0x3f0) >> 4;
+    if ((code - 0x30) >>> 0 > 0xf) code = -1;
+    this.setLight(obj, code, false);
+  }
+
   /** FUN_8001E5FC: a moved toward b by step, landing on b once within it. */
   private static approach(a: number, b: number, step: number): number {
     const d = b - a;

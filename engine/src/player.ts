@@ -66,6 +66,8 @@ export class Player {
           queue.run(z, only);
         },
       };
+      const camera = this.camera;
+      rt.cameraMessage = (kind, args) => camera.post(kind, args);
       this.camera.restart();
       const p = ram.r32(G.player);
       if (p && ram.r32(p + 4) === 3) {

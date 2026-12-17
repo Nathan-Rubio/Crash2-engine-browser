@@ -476,7 +476,7 @@ export class ObjectPhysics {
    * +0x2C frame number; obj+8 is the object's data block), and for the player its box from the frame's bounds and the
    * object's scale (+0x78) into data +0x30..+0x44.
    */
-  private frameModel(obj: number): void {
+  frameModel(obj: number): void {
     const rt = this.rt;
     const ram = rt.ram;
     const data = ram.r32(obj + 8);

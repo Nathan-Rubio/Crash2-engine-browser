@@ -166,6 +166,9 @@ export class GameCamera {
   private vsync = 0; // g_vsyncTicks
   private readonly requests: number[][] = []; // 8005BA58, at most 8
   private gateMask = 0; // 8005B9E4
+  // the words 8005B9E8..8005BA10 messages 0x500-0x800 write (0x500 / 0x600 three words per index; their ranges
+  // overlap 0x700's 8005BA00 / 8005BA04 as in the game)
+  private readonly extra = new Array<number>(16).fill(0);
   private flag99b = 0; // 8005B99B
   private readonly window = [0, 0]; // 8005BA34 / 8005BA4C: the two look states' blend (0..0x400), at rest
 
@@ -768,13 +771,38 @@ export class GameCamera {
     if (z && (ahead < z[0] << 8 || z[1] << 8 < ahead)) this.post(0, [z[2] << 8]);
   }
 
-  private post(kind: number, args: number[]): void {
+  /** FUN_80025FDC: queue a camera message (at most 8 a frame); GOOL sends them with opcode 0x48. */
+  post(kind: number, args: number[]): void {
     if (this.requests.length < 8) this.requests.push([kind, ...args]);
   }
 
-  /** FUN_8002609C / FUN_800260F4: run the queued messages. Only 0 (gates), 0x100, 0x200, 0x300, 0x400 for now. */
+  /**
+   * FUN_8002609C / FUN_800260F4: run the queued messages. 0x500-0x800 only set the camera's state words (8005B9E8..
+   * 8005BA10) that the special modes read; those modes are not ported, so nothing reads them yet.
+   */
   private processRequests(): void {
-    for (const [kind, arg] of this.requests) {
+    for (const [kind, arg, arg2, arg3] of this.requests) {
+      if (kind === 0x500) {
+        this.extra[arg * 3] = arg2;
+        this.extra[arg * 3 + 1] = arg3;
+      } else if (kind === 0x600) {
+        if (arg2 === 0) {
+          this.extra[arg * 3 + 5] = -1;
+          this.extra[arg * 3 + 4] = 0;
+        } else {
+          this.extra[arg * 3 + 5] = 1;
+          this.extra[arg * 3 + 2] = arg3;
+          this.extra[arg * 3 + 4] = 0;
+        }
+      } else if (kind === 0x700) {
+        this.extra[6] = arg; // 8005BA00
+        this.extra[7] = arg2;
+        this.extra[9] = 0;
+        this.extra[10] = 1; // 8005BA10
+      } else if (kind === 0x800) {
+        this.extra[9] = 0;
+        this.extra[10] = -1;
+      }
       if (kind === 0) this.gates(arg >> 8);
       else if (kind === 0x100) {
         if (this.settingsItem !== arg >> 8) {

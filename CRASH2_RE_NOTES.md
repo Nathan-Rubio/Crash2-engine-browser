@@ -6,7 +6,7 @@ date checked. Mark anything not yet checked against the executable or the real g
 The Crash 1 notes (`C:\Users\INTEL\Downloads\Crash\CRASH_RE_NOTES.md`) describe the same family of engine in detail.
 Use them as a map of what to look for, but don't trust a Crash 1 address, offset or constant here until it is checked.
 
-## Status (2026-12-16)
+## Status (2026-12-17)
 
 Milestone 1 done: disc extracted, executable facts recorded, Ghidra project made and analysed, GhidraMCP connected to
 `SCUS_941.54` (checked with `get_program_info`: MD5 `843f68e631f5350df87b513eac19baee`, 872 functions).
@@ -51,9 +51,13 @@ spins enemies.
 Entity spawn queue ported (section "The entity spawn queue"; `engine/src/gool/spawnqueue.ts` and the walk in
 `gamecamera.ts`, checked on every level by `engine/test/spawns.ts`): entities spawn and go as the game camera passes
 the points of its paths, Crash himself from the start path's list.
-Next: the world probes of opcode 0x43 (sub-ops 1-6); turned (kind 1) solid boxes; the checkpoint restore
-(level_restore_checkpoint? 8002F6C8); fog and the zone render modes; camera modes 4, 8, 10 and the special follow
-modes.
+The GOOL operations finished (section "GOOL operations finished"; `engine/src/gool/gte.ts`, `runtime.ts`,
+`collision.ts`): vector sub-ops 1 and 3-7, misc ops 1, 2, 9, 10, 13, the free page count, the spawn reclaim, game
+commands 3-5, 7, 10, 11, 20, 21, the world probes of opcode 0x43, opcode 0x48's camera messages and box stacking in
+entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6), the stream ops
+0x4A-0x4D (levels 02 and 3C only), the checkpoint commands 0 / 1 and the respawn record, misc 15 (FUN_8003670C).
+Next: death and checkpoints (FUN_8002F34C, level_restore_checkpoint? 8002F6C8); turned (kind 1) solid boxes; fog and
+the zone render modes; camera modes 4, 8, 10 and the special follow modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -128,6 +132,15 @@ modes.
 | 8003DB94 | object_draw_queue_flush | per record: transform (record[1]), prep and draw (record[2], [3]) |
 | 8003DD14 | svtx_vertices_decode | asm: an SVTX frame's vertices (packed or bit-compressed) into the scratch cache |
 | 8003E360 / 8003EF24 | model_draw_frame / model_draw_between | render mode 1 (same frame / in-between frame) (asm, commented in Ghidra) |
+| 8001ED60 / 8001EC2C / 8001E9EC | vec_project_screen / vec_to_camera_space / model_point_to_world | opcode 0x3A sub-ops 1, 7, 6 (names not yet set in Ghidra: it was closed on 2026-12-17) |
+| 80017AF8 / 8001798C | camera_matrix_finish / camera_globals_reset | the camera matrix's last step (row 1 × −5 >> 3, row 2 negated); H 0x120 and translation 0 (not yet set in Ghidra) |
+| 8003118C / 80031298 / 80018E68 | vec_distance_exact / vec_angle_xy / nearest_object_step | misc 1, misc 2 (side views), misc 13 (not yet set in Ghidra) |
+| 8001F94C / 8001F8B4 / 8001456C | entity_record_clear / entity_record_add / nsf_free_page_count | misc 10 kinds 4 / 5; opcode 0x40 kind 4 (not yet set in Ghidra) |
+| 80019E5C / 80019D30 / 80012E4C / 8002F0DC | zone_kill_loose_objects / kill_loose_object_step / cd_seek_level / game_progress_reset | game commands 7, 10, 11 (not yet set in Ghidra) |
+| 8003DA00 / 80030CD8 | octree_probe / octree_box_contains | opcode 0x43's octree probe (asm) (not yet set in Ghidra) |
+| 80028A28 / 80028C48 / 80028FE0 / 800294B4 | probe_ground_follow / probe_player_ground / probe_ground_light / probe_entity_light | opcode 0x43 sub-ops 1, 3, 6 (not yet set in Ghidra) |
+| 800289C4 / 80028968 / 8002890C | object_set_light / light_from_code / object_set_shade | object light +0x22 and shade +0x118 (not yet set in Ghidra) |
+| 80025FDC / 8002609C / 800260F4 | camera_message_post / camera_messages_run / camera_message_process | opcode 0x48's camera messages (not yet set in Ghidra) |
 | 8003EBC4 | model_tri_emit_default | emitter kind 0: NCLIP, colours, flash (DPCT), GPU 0x30/0x34/0x36 (asm, commented in Ghidra) |
 | 80043554 | model_flash_setup | kind 0 setup: IR0 = flash amount, far colour = flash colour << 4 (asm, commented in Ghidra) |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
@@ -443,12 +456,12 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 return handler runs, as at 8003AADC.
 
 **Not ported yet (kept to their stack effects; the test counts each call):** turned (kind 1) solid boxes in the
-object floors and walls (see "Solid objects and touches"), the analog stick and demo playback in pad_update 800158E0, sound (ops 0x41, 0x42, voice release in kill), world
-collision probes (op 0x43 sub-ops 1-6), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
-(gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600), the
-request queue 0x48 (FUN_80025FDC), op 0x2E (FUN_8001EAD8), zone lookup misc 9 (FUN_80027DEC), misc 10 (jump table
-80010878), misc 13 nearest object, misc 15 (FUN_8003670C), game commands 0-7 / 10 / 11 / 20 / 21, stacked box links
-in `entity_spawn` (type 0x22), the reclaim search in `gool_object_spawn`, the player respawn record.
+object floors and walls (see "Solid objects and touches"), the analog stick and demo playback in pad_update 800158E0,
+sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0), the stream ops 0x4A-0x4D
+(gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
+warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), game commands 0 / 1 (the respawn record
+FUN_8002F34C and level_restore_checkpoint? 8002F6C8) and the respawn record entity_spawn makes for the player, opcode
+0x43 sub-ops 0, 2, 4, 5 (not on the disc). See "GOOL operations finished" for the rest.
 
 **Assumptions to check against the real game:**
 - dt (1F800054) is fixed at 0x22 and the game timer (`g_gameTimer` 80060944) counts one per frame; `g_frameCount` one per frame.
@@ -460,6 +473,76 @@ in `entity_spawn` (type 0x22), the reclaim search in `gool_object_spawn`, the pl
 **Seen so far:** in level 11 Crash's object (WillC, g_playerObject) starts in state 0, goes to state 69 (code
 @12DF: reads global 0, the level, to choose its intro) and waits there at the spawn record position; with no physics
 and no input it doesn't move yet. Its effects spawn as children (WillC states 72-75, PartC, ShadC).
+
+## GOOL operations finished (checked 2026-12-17 in Ghidra; run on every level by all the Node tests, 0 script faults)
+
+**GTE** (`engine/src/gool/gte.ts`): the parts of the geometry coprocessor the scripts need. MulMatrix (8004ECB8,
+>> 12 and 16-bit saturation), rotation (MVMVA), RTPS with the hardware's unsigned Newton-Raphson division (0x1FFFF on
+overflow) and the screen limits −0x400..0x3FF. The camera matrix 80060774 is built from the camera angles as
+camera_setup_matrices 80017BC4 does: Rz(−roll 80060808) · Rx(−pitch 80060800) · Ry(−yaw 80060804), then
+FUN_80017AF8 turns row 1 × −5 >> 3 and negates row 2; translation 0 (80060144.., cleared by FUN_8001798C); H at
+80060884 (SetGeomScreen 8004F008, 0x120 at a reset); offsets 0x100 + 8006CC20 and 0x6C + 8006CC24 + (8006CB78 >> 8).
+
+**Opcode 0x3A** (gool_op_vector 8003817C), vector A = bits 12-14, B = bits 15-17:
+- 1: FUN_8001ED60: A projected (RTPS of (A − g_cameraPos) >> 8) into B = ((sx − 0x100) · 0x100, (0x6C − sy) · 0x100,
+  SZ3 << 8); then the three words at the operand × 0x118 / depth.
+- 3 / 6: vertex *p >> 8 of the linked object's model frame (frame data +0x20, averaged with +0x24 when it differs;
+  bytes after the frame's boxes at +0x18 + count(+0xC) · 0x28, three per vertex; x = (s16 +0 + b0 · 4) · 256,
+  y = (s16 +2 + b2 · 4) · 256, z = (s32 +4 + b1 · 4) · 256), then sub 3: transform_local_point 8001E8E4 with the
+  angles at 80010804 and the model's scale (*(data +0x28) + 0x10); sub 6: FUN_8001E9EC, the point / 16 through the
+  matrix at the data block, × 16, plus the position.
+- 4 / 5: transform_local_point of (second pop, first pop, *p) about A with the object's angles +0x6C and scale +0x78
+  (sub 4) or +0x90 unscaled (sub 5), into B.
+- 7: FUN_8001EC2C(A, B, 0): A in camera space (RotTrans), x.8, y flipped.
+
+**Misc ops** (gool_op_misc 80037698): 1 with bit 0: the exact distance FUN_8003118C (isqrt 80041A78); 2 in side
+views (draw kind 6 / 7): FUN_80031298, atan2 in the x-y plane; 9: zone_find_neighbour_at 80027DEC; 10: the jump
+table at 80010878 sets / clears entity flags 4, 8, 1 (kinds 0-3, 8, 9), kind 4 also clears the entity's saved record
+(FUN_8001F94C) and kind 5 adds one (FUN_8001F8B4; g_entityRecords 8006935C, u16 `level << 9 | id`, holes 1, not in
+zones with flag 0x2000); 13: the nearest object of the categories in bits 15-19 that would take the event (FUN_80018E68
+through gool_tree_find over list 4, then list 3 when bits 0-2 or 4 are set; event 0xF00 asks the target's handler,
+which answers in the asker's +0xD8).
+
+**Game commands** (misc 12): 3 FUN_800324A0 is empty; 4 sets an object's zone (+0x18) to 800608D0; 5 writes 0xFD56 to
+8005F300 (FUN_80033DD0); 7 FUN_80019E5C: in every resident neighbour of the current zone, objects not spawned from an
+entity (+0xB8 = 0, without +0xAC & 0x1000000 and +0x100 & 0x40000) get event 0x1A00 and die; 10 FUN_80012E4C seeks the
+CD (nothing to do here); 11 FUN_8002F0DC(1): a new game (progress globals, 80069718 and g_entityRecords cleared);
+20 the analog stick (80069920 status, 80069921 type, sticks 80069926 / 27 for types 0x53 / 0x73; a digital pad
+answers 0x41); 21 the model frame and matrix at once (FUN_8001A4A4, gool_object_transform 8001AA80).
+
+**Opcode 0x40 kind 4** (FUN_8001456C): free pages = nsf_open's page count (800675B0, 21) less the pages, in both its
+tables (0x2C-byte records from 800675B4, and 37 at 80067954), that are not free (+4 ≠ 1) and referenced (+0xF ≠ 0).
+The runtime writes the tables as nsf_open leaves them; entries are not paged here, so all 21 stay free.
+
+**Reclaim:** with no free object, gool_object_spawn (with its reclaim argument) and entity_spawn kill (with the event)
+the first object of lists 0-7, parents first, with +0x100 & 0x80000 (the test at 80019074) and try again.
+
+**Opcode 0x43** (gool_op_collision 80038700). The disc uses three forms only: 4306DE26 (sub 1, 105 times), 430EDE26
+(sub 3, 34) and 431A5E26 (sub 6, 31), all writing the result to v38. Sub-ops 0, 2, 4, 5 are not on the disc.
+- The octree probe FUN_8003DA00 (asm): descends the zone's octree to p's leaf. Mode bit 0: a solid leaf puts p.y on its
+  top, an empty one below its bottom; else p.z before the leaf's near side; bit 3 passes leaves of class 6 / 8. Callers
+  repeat it in the first collision neighbour (+0x1B4 & 4) whose octree box (FUN_80030CD8) holds p until it finds a leaf.
+- Sub 1, FUN_80028A28: the floor under the object (mode 9), or the highest solid object top (+0xAC & 0x20000, within
+  20000 across, at most the object's height, solid_box_height 8002A8D0) when higher; into +0xD4 and vector B's y. For
+  the player and its children, FUN_80028C48 first sets the parent's shade +0x118 (FUN_8002890C, table 8005BB68 by the
+  leaf's bits 10-13, or the found object's own +0x118; + 0x18 without +0x100 & 0x10).
+- Sub 3, FUN_80028FE0 (mode 1 or 2 by zone flag 1, + 4): the leaf or solid object under the point 25000 above the
+  object; its light code ((leaf & 0x3F0) >> 4 in 0x30-0x3F, or the object's +0x138) sets the object's light +0x22
+  (FUN_800289C4 / FUN_80028968: 0x1000 − byte 8005BB78[code] · 0x14, eased by 0x100 with value_approach) and its
+  parent's. The probe's result is not kept.
+- Sub 6, FUN_800294B4: the light from the entity's property 0xF2.
+- The three result words of subs 1 and 3 come from the handler's stack, which the game never fills there (stale data
+  in the game, 0 here).
+
+**Opcode 0x48** (FUN_80025FDC): a camera message (code B, 1-3 words from A) into the camera's queue (8005BA58, count
+8005B9E0, at most 8), run by camera_update through FUN_8002609C / FUN_800260F4. Messages 0x500-0x800 set the words at
+8005B9E8..8005BA10 for the special camera modes, which are not ported yet.
+
+**Box stacking** (entity_spawn 80019098): a box whose first path point lies within 9 of the last box's, 100 higher,
+gets the box below in +0x84 (and that box this one in +0x88); boxes of the stack already done add 0x19000 to the
+height the stack is short of (8006CDF4), and each linked box drops by it less 0x19000; spawn argument 2 with 0x80000
+opts out. 8006CDF0 / 8006CDF8 hold the last box object and entity. Before this, Crash fell through the top crate of a
+two-crate stack (level 0F's start): now he lands on it (checked in the browser).
 
 ## Entities and property lists (checked 2026-12-14 in Ghidra and on all 1843 zones, `engine/test/entities.ts`)
 
@@ -496,8 +579,9 @@ is missing), `+0xC` u32 property count, `+0x10` 8-byte headers sorted by ID (bin
 | 0xA9 | s32 | object type = GOOL map slot; type 0 (or IDs 1-4) spawns into the player object |
 | 0xAA | s32 | subtype (initial state from item3[0x50 + subtype]) |
 
-Type 0x22 (boxes) are linked into stacks by entity_spawn: a box whose first path point is 100 above the previous
-box's (x, y, z each within 9) is linked to it. Property 0x287 (143 entities, s16 array) is a list of entity IDs that misc game command 18 triggers (see
+Type 0x22 (boxes) are linked into stacks by entity_spawn (ported, see "GOOL operations finished"): a box whose first
+path point is 100 above the previous box's (x, y, z each within 9) is linked to it. Property 0xF2 is a light code
+(bits 4-9, 0x30-0x3F) for opcode 0x43 sub-op 6. Property 0x287 (143 entities, s16 array) is a list of entity IDs that misc game command 18 triggers (see
 "GOOL disassembler"). Other entity properties, read by GOOL through opcodes 28/29 (not identified yet): 0x32 (249
 entities), 0x118 (30), 0x277 (282), 0x288 (179), 0x28B (36), 0xF2 (58), 0x28C, 0x298,
 0x2A0, 0x2A2. Camera property IDs used by the camera code (camera_set_path 800200A8 and others): 0x29, 0xC9, 0x103,

@@ -13,6 +13,7 @@ import { Ram, SCRATCHPAD } from "../ram.ts";
 import { ObjectPhysics } from "./physics.ts";
 import { SolidObjects, pointInBox, boxesOverlap } from "./solids.ts";
 import { R3000, R, NativeFault } from "./r3000.ts";
+import { cameraMatrix, cameraRelative, gteRotate, gteRtps, screenSetup } from "./gte.ts";
 
 // ---- addresses in SCUS_941.54 ----
 const EXE_BASE = 0x80010000 | 0;
@@ -28,6 +29,9 @@ export const G = {
   globals: 0x8006cb70 | 0, // GOOL globals (opcodes 0x1F / 0x20)
   updateMask: 0x8006cb94 | 0, // g_updateMask
   entityFlags: 0x8006b1c4 | 0, // g_entityFlags, by entity ID
+  pageCount: 0x800675b0 | 0, // nsf_open's page buffers: count, then 0x2C-byte records (+4 u16 state, 1 = free; +0xF refs)
+  pageCount2: 0x80067950 | 0, // its 37 virtual pages, same records
+  entityRecords: 0x8006935c | 0, // g_entityRecords: u16 level << 9 | entity, 0-terminated, holes 1 (kept across levels)
   currentZone: 0x800608cc | 0, // g_currentZone
   nextLevelId: 0x8005f3f0 | 0, // g_nextLevelId
   spawnIndex: 0x8006cd7c | 0, // g_spawnIndex
@@ -40,6 +44,12 @@ export const G = {
   padState: 0x80069944 | 0, // pad records, 0x4C bytes each (FUN_80036FAC)
   padDirections: 0x8005b440 | 0,
   opcodeTable: 0x8005c514 | 0, // g_goolOpcodeTable, 0x4F handlers
+};
+/** entity_spawn's box stacking state (cleared by entity_spawn_queue_run 8001A23C). */
+const BOX = {
+  lastObject: 0x8006cdf0 | 0,
+  missing: 0x8006cdf4 | 0,
+  lastEntity: 0x8006cdf8 | 0,
 };
 const SP = {
   flags: 0x1f800048, // gool_op_event_result leaves the interpreter flags here
@@ -55,6 +65,23 @@ const PLAYER_SIZE = 0x33c;
 /** The C stack the runtime gives handlers for their local buffers (the game's stack is near the top of RAM). */
 const C_STACK_TOP = 0x801ff000 | 0;
 const HEAP_START = 0x200000; // ram.ts allocations start at 0x80200000, above the 2 MB the game uses
+
+/** isqrt 80041A78: the integer square root of an unsigned 32-bit number, two bits a step. */
+function isqrt(n: number): number {
+  let root = 0, rem = 0;
+  for (let i = 0; i < 16; i++) {
+    rem = (rem | (n >>> 30)) | 0;
+    const t = (rem - ((root << 2) + 1)) | 0;
+    root <<= 1;
+    if (t >= 0) {
+      root++;
+      rem = t;
+    }
+    n <<= 2;
+    rem <<= 2;
+  }
+  return root;
+}
 
 // return codes (signed): -0xFF = go on, -0x19 = done (kill), -0x1A = event not handled, -0xE = refused
 const OK = -0xff;
@@ -83,6 +110,8 @@ export class GoolRuntime {
    * renderer draws them from their data blocks (matrix, frame, model) as the game's draw records do.
    */
   drawn: number[] = [];
+  /** Where opcode 0x48's camera messages go (the game camera's queue, FUN_80025FDC); none without a camera. */
+  cameraMessage: ((kind: number, args: number[]) => void) | null = null;
   private readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -102,6 +131,13 @@ export class GoolRuntime {
     const header = ram.alloc(expectedSize(nsd) - h);
     ram.load(header, nsd.subarray(h, expectedSize(nsd)));
     ram.w32(G.levelHeader, header);
+    // nsf_open 80014C68's page tables: 21 page buffers of 64 KB (800675B0, 0x2C-byte records from 800675B4) and 37
+    // virtual pages (80067950, records from 80067954), all free (+4 = 1). Entries are not kept in pages here, so they
+    // stay free; FUN_8001456C (opcode 0x40 kind 4) reads them as the game does.
+    ram.w32(G.pageCount, 0x15);
+    for (let i = 0; i < 0x15; i++) ram.w16(G.pageCount + 4 + 0x2c * i + 4, 1);
+    ram.w32(G.pageCount2, 0x25);
+    for (let i = 0; i < 0x25; i++) ram.w16(G.pageCount2 + 4 + 0x2c * i + 4, 1);
     this.initObjects();
     ram.w32(G.updateMask, -1); // every update and draw class on; the game sets this per game mode
     // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
@@ -270,8 +306,16 @@ export class GoolRuntime {
       obj = ram.r32(G.playerObject);
       ram.w32(G.player, obj);
     } else {
-      obj = this.takeFree();
-      if (!obj && reclaim) this.count("spawn: reclaiming an object (FUN_80018BE4 / 80019E08)");
+      // with no free object, a spawn that may reclaim kills the first object (lists 0-7, parents first) with
+      // +0x100 & 0x80000 (gool_tree_find 80018BE4 with the test at 80019074, then FUN_80019E08 = kill with the event)
+      for (;;) {
+        obj = this.takeFree();
+        if (obj || !reclaim) break;
+        let victim = 0;
+        for (let i = 0; i < 8 && !victim; i++) victim = this.treeFind(G.objectLists + 8 * i, (o) => (ram.r32(o + 0x100) & 0x80000) !== 0);
+        if (!victim) break;
+        this.kill(victim, true);
+      }
       if (!obj) return -0x16;
     }
     this.link(obj, parent);
@@ -338,18 +382,45 @@ export class GoolRuntime {
     const id = () => this.propInt(item, 0x9f);
     const isPlayer = () => type === 0 || (id() > 0 && id() < 5);
     if (isPlayer() && ram.r32(G.player)) return -0xe;
-    if (type === 0x22) this.count("entity_spawn: stacked box links (type 0x22)");
+    // boxes (type 0x22) stack: a box whose first path point is within 9 of the last box's, 100 higher, sits on it
+    // (8006CDF0 the last box object, 8006CDF4 the height the stack is short of, 8006CDF8 the last box's entity)
+    let below = 0;
+    if (type === 0x22) {
+      const last = ram.r32(BOX.lastEntity);
+      let stacked = false;
+      if (last) {
+        const a = this.propFind(item, 0x4b, 0, 0), b = this.propFind(last, 0x4b, 0, 0);
+        stacked = Math.abs(ram.s16(a) - ram.s16(b)) <= 9 && Math.abs(ram.s16(a + 4) - ram.s16(b + 4)) <= 9 &&
+          Math.abs(ram.s16(a + 2) - (ram.s16(b + 2) + 100)) <= 9;
+      }
+      if (!stacked) {
+        ram.w32(BOX.missing, 0x19000);
+        ram.w32(BOX.lastObject, 0);
+      }
+      below = ram.r32(BOX.lastObject);
+      ram.w32(BOX.lastEntity, item);
+    }
     const flags = G.entityFlags + 4 * id();
-    if (ram.r32(flags) & 3) return -0xe;
+    if (ram.r32(flags) & 3) {
+      if (type === 0x22) ram.w32(BOX.missing, ram.r32(BOX.missing) + 0x19000); // a box left out of the stack
+      return -0xe;
+    }
     let obj: number, list: number;
     if (isPlayer()) {
       obj = ram.r32(G.playerObject);
       ram.w32(G.player, obj);
       list = 6;
     } else {
-      obj = this.takeFree();
       list = 3;
-      if (!obj) return -0x16;
+      // as gool_object_spawn: with no free object, kill the first one with +0x100 & 0x80000 and try again
+      for (;;) {
+        obj = this.takeFree();
+        if (obj) break;
+        let victim = 0;
+        for (let i = 0; i < 8 && !victim; i++) victim = this.treeFind(G.objectLists + 8 * i, (o) => (ram.r32(o + 0x100) & 0x80000) !== 0);
+        if (!victim) return -0x16;
+        this.kill(victim, true);
+      }
     }
     this.link(obj, G.objectLists + 8 * list);
     ram.w32(obj + 4, 3);
@@ -379,6 +450,17 @@ export class GoolRuntime {
     }
     const header = ram.r32(ram.r32(obj + 0x0c) + 0x10);
     if (ram.r32(header + 4) === 0x300) this.link(obj, G.objectLists + 8 * 4);
+    if (ram.r32(header) === 0x22) {
+      // a box links to the one under it (+0x84 down, +0x88 up) and drops by the height of boxes missing from the
+      // stack below it, unless its second spawn argument has 0x80000
+      if (!argv || !(ram.r32(argv + 4) & 0x80000)) {
+        ram.w32(obj + 0x84, below);
+        ram.w32(obj + 0x88, 0);
+        if (below) ram.w32(below + 0x88, obj);
+        ram.w32(obj + 0x64, ram.r32(obj + 0x64) + 0x19000 - ram.r32(BOX.missing));
+      }
+      ram.w32(BOX.lastObject, obj);
+    }
     return obj;
   }
 
@@ -1395,9 +1477,13 @@ export class GoolRuntime {
           break;
         }
         case 0x48: callA(() => {
-          this.refC(obj, w >>> 12);
-          this.refC(obj, w);
-          this.count("op 48 queue request (FUN_80025FDC)");
+          // FUN_80025FDC(B, &A): a camera message B with its arguments from A (0x500 / 0x600: 3, 0x700: 2, 0x800: none,
+          // else 1), handled by the camera's next update (FUN_8002609C in camera_update)
+          const a = this.refC(obj, w >>> 12);
+          const kind = ram.r32(this.refC(obj, w));
+          const n = kind === 0x500 || kind === 0x600 ? 3 : kind === 0x700 ? 2 : kind === 0x800 ? 0 : 1;
+          const args = Array.from({ length: n }, (_, i) => ram.r32(a + 4 * i));
+          if (this.cameraMessage) this.cameraMessage(kind, args);
         }); break;
         case 0x49: { // native code (8003AAD4)
           this.native(w);
@@ -1736,7 +1822,7 @@ export class GoolRuntime {
       case 1: case 6: ram.w32(obj + 0xd4, this.resolve(p)); break;
       case 2: ram.w32(obj + 0xd4, this.resident(p, true)); break;
       case 3: this.push(obj, this.resident(p, false)); break;
-      case 4: this.count("op 40 kind 4: free page count (FUN_8001456C)"); this.push(obj, 0); break;
+      case 4: this.push(obj, this.freePages()); break;
       case 5: {
         // FUN_80014918 counts the listed entries that still need a page: none, as every entry is resident
         const n = ram.r32(p);
@@ -1775,31 +1861,127 @@ export class GoolRuntime {
         ram.w32(obj + 0x104, speed);
         break;
       }
-      case 4: case 5:
-        ram.w32(obj + 0xbc, ram.r32(obj + 0xbc) - 8);
-        this.count(`op 3A vector ${sub} (FUN_8001E8E4)`);
+      case 1: {
+        // FUN_8001ED60: vector A projected onto the screen (RTPS with the camera matrix 80060774): x from the centre,
+        // y up from row 0x6C, depth, all x.8; then the three words at p scaled by 0x118 / depth
+        const b = obj + ((w >>> 15) & 7) * 12 + 0x60;
+        const s = screenSetup(ram);
+        const q = gteRtps(cameraMatrix(ram, this), cameraRelative(ram, [ram.r32(v), ram.r32(v + 4), ram.r32(v + 8)]), s.h, s.ofx, s.ofy);
+        ram.w32(b, (q.sx - 0x100) * 0x100);
+        ram.w32(b + 4, (0x6c - q.sy) * 0x100);
+        ram.w32(b + 8, q.sz << 8);
+        const depth = ram.r32(b + 8) >> 8;
+        if (ram.r32(p) !== 0 && depth !== 0) {
+          for (let i = 0; i < 3; i++) ram.w32(p + 4 * i, Math.trunc(Math.imul(ram.r32(p + 4 * i), 0x118) / depth) | 0);
+        }
         break;
-      default:
-        this.count(`op 3A vector ${sub}`);
+      }
+      case 3: case 6: {
+        // vertex *p >> 8 of the linked object's model frame (3 bytes each after the frame's boxes; the frame in
+        // between averaged in), then turned as the model is: sub-op 3 by transform_local_point 8001E8E4 with the
+        // angles at 80010804 and the model's scale, sub-op 6 by the object's matrix (FUN_8001E9EC)
+        const link = ram.r32(obj + 0x40 + ((w >>> 19) & 0x1c));
+        const anim = ram.r32(link + 0xe8);
+        if (!anim || ram.u8at(anim) !== 1) break;
+        const data = ram.r32(link + 8);
+        const vertex = (f: number) => {
+          const b = f + (ram.r32(p) >>> 8) * 3 + ram.r32(f + 0xc) * 0x28 + 0x18;
+          return [
+            (ram.s16(f) + ram.u8at(b) * 4) * 0x100,
+            (ram.s16(f + 2) + ram.u8at(b + 2) * 4) * 0x100,
+            (ram.r32(f + 4) + ram.u8at(b + 1) * 4) * 0x100,
+          ];
+        };
+        const f0 = ram.r32(data + 0x20), f1 = ram.r32(data + 0x24);
+        let local = vertex(f0);
+        if (f0 !== f1) {
+          const other = vertex(f1);
+          local = local.map((x, i) => (x + other[i]) >> 1);
+        }
+        const pos = [ram.r32(link + 0x60), ram.r32(link + 0x64), ram.r32(link + 0x68)];
+        let out: number[];
+        if (sub === 3) {
+          const angles = [0, 4, 8].map((o) => ram.r32((0x80010804 | 0) + o));
+          const sc = ram.r32(ram.r32(data + 0x28) + 0x10);
+          out = this.physics.localPoint(local, pos, angles, [ram.r32(sc), ram.r32(sc + 4), ram.r32(sc + 8)]);
+        } else {
+          // FUN_8001E9EC: the point / 16 (toward zero) through the s16 matrix at the data block (mat3_apply), × 16
+          const m = [0, 1, 2].map((i) => [0, 1, 2].map((j) => ram.s16(data + 2 * (3 * i + j))));
+          const r = gteRotate(m, local.map((x) => Math.trunc(x / 16)));
+          out = r.map((x, i) => (Math.imul(x, 16) + pos[i]) | 0);
+        }
+        for (let i = 0; i < 3; i++) ram.w32(v + 4 * i, out[i]);
+        break;
+      }
+      case 4: case 5: {
+        // transform_local_point 8001E8E4: the point (two popped words and *p) turned and moved by the object's angles
+        // (sub-op 4: +0x6C and scale +0x78; sub-op 5: +0x90, no scale) about vector A, into vector B
+        const z = ram.r32(p);
+        let sp = ram.r32(obj + 0xbc) - 4;
+        const y = ram.r32(sp);
+        sp -= 4;
+        const x = ram.r32(sp);
+        ram.w32(obj + 0xbc, sp);
+        const r3 = (o: number) => [ram.r32(obj + o), ram.r32(obj + o + 4), ram.r32(obj + o + 8)];
+        const out = this.physics.localPoint([x, y, z], [ram.r32(v), ram.r32(v + 4), ram.r32(v + 8)], sub === 4 ? r3(0x6c) : r3(0x90), sub === 4 ? r3(0x78) : null);
+        const b = obj + ((w >>> 15) & 7) * 12 + 0x60;
+        for (let i = 0; i < 3; i++) ram.w32(b + 4 * i, out[i]);
+        break;
+      }
+      case 7: {
+        // FUN_8001EC2C(a, b, 0): vector A in camera space (RotTrans with the camera matrix 80060774), x.8, y flipped
+        const b = obj + ((w >>> 15) & 7) * 12 + 0x60;
+        const r = gteRotate(cameraMatrix(ram, this), cameraRelative(ram, [ram.r32(v), ram.r32(v + 4), ram.r32(v + 8)]));
+        ram.w32(b, r[0] << 8);
+        ram.w32(b + 4, Math.imul(r[1], -0x100));
+        ram.w32(b + 8, r[2] << 8);
+        break;
+      }
     }
   }
 
-  /** gool_op_collision 80038700 (opcode 0x43): the operand plumbing; the world queries are not ported. */
+  /**
+   * gool_op_collision 80038700 (opcode 0x43): world probes from the object's position. Vector B (bits 15-17) gets the
+   * probed position, the result operand three words from the handler's stack frame. The disc uses sub-ops 1 (the floor
+   * under the object, FUN_80028A28, into +0xD4), 3 (the light of the ground under it, FUN_80028FE0) and 6 (the light
+   * its entity names, FUN_800294B4). For 1 and 3 the game never fills the three result words: they are whatever its
+   * stack held there; here the frame starts zeroed, so they are 0 (the disc's scripts write them to v38-v40).
+   */
   private opCollision(obj: number, w: number): void {
     const ram = this.ram;
     const v = obj + ((w >>> 12) & 7) * 12 + 0x60;
     this.ref36(obj, w & 0xfff, false);
     const sub = (w >>> 18) & 7;
+    const world = this.physics.collision;
     if (sub === 6) {
-      this.count("op 43 collision 6 (FUN_800294B4)");
+      world.entityLight(obj);
       return;
     }
     if (sub > 6) return;
-    // the world query (FUN_80028750 / 80028A28 / 80028FE0) is not ported: the result operand gets vector A (sub-op
-    // 0) or zero, and the output vector (bits 15-17) is left alone instead of getting the corrected position
-    this.count(`op 43 collision ${sub}`);
-    const result = sub === 0 ? [ram.r32(v), ram.r32(v + 4), ram.r32(v + 8)] : [0, 0, 0];
-    if (sub < 2) ram.w32(obj + 0xd4, 0);
+    const frame = this.local(32); // the handler's 0x80-byte frame
+    const pos = [ram.r32(obj + 0x60), ram.r32(obj + 0x64), ram.r32(obj + 0x68)];
+    let p: number[], result: number;
+    if (sub === 0) {
+      // FUN_80028750, a bounce trace from the object's middle along vector A: not used on the disc
+      this.count("op 43 collision 0 (FUN_80028750)");
+      p = [pos[0], (pos[1] + Math.trunc(ram.r32(ram.r32(obj + 8) + 0x40) / 2)) | 0, pos[2]];
+      ram.w32(obj + 0xd4, 0);
+      result = 32;
+      for (let i = 0; i < 3; i++) ram.w32(frame + result + 4 * i, ram.r32(v + 4 * i));
+    } else if (sub === 1) {
+      const player = ram.r32(G.player);
+      if (obj === player || ram.r32(obj + 0x44) === player) world.playerGround(obj, [...pos]);
+      p = [...pos];
+      ram.w32(obj + 0xd4, world.groundFollow(p));
+      result = 80;
+    } else {
+      const alt = sub === 5 || sub === 3;
+      const zone = ram.r32(obj + 0x18) || ram.r32(G.currentZone);
+      const side = (ram.r32(ram.r32(zone + 0x10) + 0x29c) & 1) !== 0;
+      world.groundLight(obj, pos, (side ? 2 : 1) | (alt ? 4 : 0), (sub - 4) >>> 0 > 1);
+      p = pos;
+      result = 64;
+    }
     if ((w & 0xfff) !== 0xbe0) {
       let d: number;
       if ((w & 0xe00) === 0xe00) {
@@ -1808,8 +1990,11 @@ export class GoolRuntime {
           ram.w32(obj + 0xbc, d + 4);
         } else d = obj + 0x40 + (w & 0x1ff) * 4;
       } else d = this.refC(obj, w);
-      for (let i = 0; i < 3; i++) ram.w32(d + 4 * i, result[i]);
+      for (let i = 0; i < 3; i++) ram.w32(d + 4 * i, ram.r32(frame + result + 4 * i));
     }
+    this.release(32);
+    const b = obj + ((w >>> 15) & 7) * 12 + 0x60;
+    for (let i = 0; i < 3; i++) ram.w32(b + 4 * i, p[i]);
   }
 
   /** gool_op_misc 80037698 (opcode 0x1C). */
@@ -1835,15 +2020,16 @@ export class GoolRuntime {
           ram.w32(t, ram.r32(a)); ram.w32(t + 8, ram.r32(a + 8));
           ram.w32(t + 12, ram.r32(b)); ram.w32(t + 20, ram.r32(b + 8));
           a = t; b = t + 12;
-          this.pushC(obj, arg & 1 ? (this.count("misc 1: FUN_8003118C"), 0) : this.distance(a, b));
+          this.pushC(obj, arg & 1 ? this.distanceExact(a, b) : this.distance(a, b));
           this.release(6);
-        } else this.pushC(obj, arg & 1 ? (this.count("misc 1: FUN_8003118C"), 0) : this.distance(a, b));
+        } else this.pushC(obj, arg & 1 ? this.distanceExact(a, b) : this.distance(a, b));
         break;
       }
       case 2:
         if (((ram.u8at(obj + 0x120) - 6) >>> 0) < 2) {
-          this.count("misc 2: FUN_80031298");
-          this.pushC(obj, 0);
+          // FUN_80031298: the angle from the linked object to p in the x-y plane (side views)
+          const l = link() + 0x60;
+          this.pushC(obj, this.atan2(ram.r32(p) - ram.r32(l), ram.r32(p + 4) - ram.r32(l + 4)) & 0xfff);
         } else this.pushC(obj, this.heading(link() + 0x60, p));
         break;
       case 3: this.pushC(obj, ram.r32((ram.r32(p) >>> 8) * 4 + link() + 0x40)); break;
@@ -1873,14 +2059,21 @@ export class GoolRuntime {
         break;
       case 9: {
         let zone = ram.r32(G.currentZone);
-        if (p) {
-          this.count("misc 9: zone lookup (FUN_80027DEC)");
-          zone = 0;
-        }
+        if (p) zone = this.physics.collision.zoneAt([0, 4, 8].map((o) => ram.r32(p + o))); // zone_find_neighbour_at 80027DEC
         if (zone < -0xfe) ram.w32(link() + 0x18, zone);
         break;
       }
-      case 10: if (p && arg >>> 0 < 10) this.count(`misc 10 kind ${arg} (jump table 80010878)`); break;
+      case 10: {
+        // the jump table at 80010878: set or clear the entity's flags 4, 8 and 1; kinds 4 and 5 also take the
+        // entity off / put it on the level's saved record list (8001F94C / 8001F8B4) before clearing / setting 8
+        if (!p || arg >>> 0 >= 10) break;
+        const f = flagsOf(ram.r32(p));
+        if (arg === 4) this.recordClear(ram.r32(p));
+        if (arg === 5) this.recordAdd(ram.r32(p));
+        const bits = [~4, 4, ~8, 8, ~8, 8, 0, 0, ~1, 1][arg];
+        if (bits) ram.w32(f, bits < 0 ? ram.r32(f) & bits : ram.r32(f) | bits);
+        break;
+      }
       case 11:
         if (arg === 1 || arg === 2 || arg === 3) {
           const f = p ? ram.r32(flagsOf(ram.r32(p))) : 0;
@@ -1888,10 +2081,18 @@ export class GoolRuntime {
         }
         break;
       case 12: this.command(obj, w, p, link); break;
-      case 13:
-        this.count("misc 13: nearest object (FUN_80018E68)");
-        this.pushC(obj, 0);
+      case 13: {
+        // the nearest object of the categories in bits 15-19 that would take the event *p (FUN_80018E68 over
+        // list 4, then list 3 when any of bits 0-2, 4 is set)
+        const kind = (w >>> 15) & 0x1f;
+        const best = { obj: 0, dist: 0x7fffffff };
+        const self = link(), event = ram.r32(p);
+        const visit = (o: number) => this.nearestStep(o, kind, self, event, best);
+        this.treeWalk(G.objectLists + 8 * 4, visit);
+        if (kind & 0x17) this.treeWalk(G.objectLists + 8 * 3, visit);
+        this.pushC(obj, best.obj);
         break;
+      }
       case 14: {
         // the point p inside the linked object's box (part 0 of its model, else around its position)
         const l = link();
@@ -1909,6 +2110,130 @@ export class GoolRuntime {
         ram.w32(obj + 0xd4, 0);
         break;
     }
+  }
+  /** FUN_8001456C: the page buffers less the pages (of either table) in use and referenced. */
+  private freePages(): number {
+    const ram = this.ram;
+    let n = ram.r32(G.pageCount);
+    for (const t of [G.pageCount2, G.pageCount]) {
+      for (let i = 0, r = t + 4; i < ram.r32(t); i++, r += 0x2c) if (ram.s16(r + 4) !== 1 && ram.u8at(r + 0xf) !== 0) n--;
+    }
+    return n;
+  }
+  /** FUN_8003118C: the exact distance (isqrt 80041A78 of the squares of the differences >> 8), << 8. */
+  private distanceExact(a: number, b: number): number {
+    const ram = this.ram;
+    const d = (o: number) => (ram.r32(a + o) - ram.r32(b + o)) >> 8;
+    const x = d(0), y = d(4), z = d(8);
+    return isqrt((Math.imul(x, x) + Math.imul(y, y) + Math.imul(z, z)) | 0) << 8;
+  }
+  /** gool_tree_find 80018BE4 with a callback that never stops it: every object under a list header, parents first. */
+  private treeWalk(header: number, visit: (o: number) => void): void {
+    const ram = this.ram;
+    const walk = (o: number) => {
+      for (; o; ) {
+        const next = ram.r32(o + 0x48);
+        visit(o);
+        walk(ram.r32(o + 0x4c));
+        o = next;
+      }
+    };
+    walk(ram.r32(header + 4));
+  }
+  /** gool_tree_find 80018BE4 from a list header: the first object (parents first) the test accepts, else 0. */
+  private treeFind(header: number, test: (o: number) => boolean): number {
+    const ram = this.ram;
+    const find = (o: number): number => {
+      for (; o; ) {
+        const next = ram.r32(o + 0x48);
+        if (test(o)) return o;
+        const c = find(ram.r32(o + 0x4c));
+        if (c) return c;
+        o = next;
+      }
+      return 0;
+    };
+    return find(ram.r32(header + 4));
+  }
+  /** gool_lists_foreach 80018DD0 with gool_list_foreach_post 80018D28: every object of lists 0-7, children first. */
+  private listsWalkPost(visit: (o: number) => void): void {
+    const ram = this.ram;
+    const post = (o: number) => {
+      for (let c = ram.r32(o + 0x4c); c; ) {
+        const next = ram.r32(c + 0x48);
+        post(c);
+        c = next;
+      }
+      visit(o);
+    };
+    for (let i = 0; i < 8; i++) {
+      for (let o = ram.r32(G.objectLists + 8 * i + 4); o; ) {
+        const next = ram.r32(o + 0x48);
+        post(o);
+        o = next;
+      }
+    }
+  }
+  /** FUN_80018E68: keep `o` as the nearest when it is of a wanted category and would take the event. */
+  private nearestStep(o: number, kind: number, self: number, event: number, best: { obj: number; dist: number }): void {
+    const ram = this.ram;
+    if (o === self) return;
+    const type = ram.r32(o + 0x0c);
+    if (!((1 << ((ram.r32(ram.r32(type + 0x10) + 4) >> 8) & 0x1f)) & kind)) return;
+    const dist = this.distance(o + 0x60, self + 0x60);
+    if (best.dist <= dist) return;
+    let take = true;
+    if (event !== 0xff) {
+      const state = ram.u16(ram.r32(type + 0x1c) + (event >> 8) * 2);
+      const effect = ram.r32(o + 0x108);
+      const shielded = (effect - 3) >>> 0 < 2 || effect === 2;
+      if (state !== 0xff) {
+        if (!(state & 0x8000)) {
+          const mask = ram.r32(o + 0xb0) | (shielded ? 0x1002 : 0);
+          if (mask & ram.r32(ram.r32(type + 0x20) + state * 16)) return;
+        } else if (event === 0xf00) {
+          // ask the object's handler (FUN_8001D22C with the argument 0x100); it answers in self+0xD8
+          ram.w32(o + 0x5c, self);
+          this.push(o, 0x100);
+          this.framePush(o, 1, 0xffff);
+          ram.w32(o + 0xc0, ram.r32(type + 0x14) + (state & 0x3fff) * 4);
+          this.interpret(o, 3, 0);
+          if (ram.r32(self + 0xd8) === 0) return;
+        }
+      } else if (event === 0x300 && !shielded && !(ram.r32(o + 0xb0) & 2)) {
+        take = true;
+      } else if (event === 0xa00 && !(ram.r32(o + 0x100) & 0x800)) {
+        take = true;
+      } else if (event !== 0x1d00 || ram.r32(o + 0x100) & 0x2000000) return;
+    }
+    if (take) {
+      best.obj = o;
+      best.dist = dist;
+    }
+  }
+  /** FUN_8001F94C: the entity's entry in the saved record list (g_entityRecords 8006935C) is emptied (1, or 0 at the end). */
+  private recordClear(id: number): void {
+    const ram = this.ram;
+    const key = ((id >> 8) | (ram.r32(ram.r32(G.levelHeader) + 8) << 9)) & 0xffff;
+    for (let a = G.entityRecords; ram.u16(a) !== 0; a += 2) {
+      if (ram.u16(a) === key) {
+        ram.w16(a, ram.u16(a + 2) === 0 ? 0 : 1);
+        return;
+      }
+    }
+  }
+  /** FUN_8001F8B4: the entity is added to the saved record list (into the last hole, else at the end), unless the
+   * current zone has flag 0x2000. */
+  private recordAdd(id: number): void {
+    const ram = this.ram;
+    const key = ((id >> 8) | (ram.r32(ram.r32(G.levelHeader) + 8) << 9)) & 0xffff;
+    if (ram.r32(ram.r32(ram.r32(G.currentZone) + 0x10) + 0x29c) & 0x2000) return;
+    let a = G.entityRecords, hole = 0;
+    for (; ram.u16(a) !== 0; a += 2) {
+      if (ram.u16(a) === key) return;
+      if (ram.u16(a) === 1) hole = a;
+    }
+    ram.w16(hole || a, key);
   }
   /** FUN_80019FA0: the object spawned from an entity (obj+0xB8 = ID << 8), searched in lists 3 and 4. */
   findByEntity(id: number): number {
@@ -1963,9 +2288,62 @@ export class GoolRuntime {
         this.release(2);
         break;
       }
+      case 3: break; // FUN_800324A0 is empty in this build
+      case 4: ram.w32(ram.r32(p) + 0x18, ram.r32(0x800608d0 | 0)); break; // the object's zone <- 800608D0
+      case 5: ram.w32(0x8005f300 | 0, 0xfd56); break; // FUN_80033DD0
+      case 7: {
+        // FUN_80019E5C: in each resident neighbour of the current zone, the objects not spawned from an entity get
+        // event 0x1A00 and are killed (FUN_80019E28 / FUN_80019D30)
+        const zone = ram.r32(G.currentZone);
+        if (!zone) break;
+        const h = ram.r32(zone + 0x10);
+        for (let i = 0; i < ram.r32(h + 0x190); i++) {
+          if (!this.resident(h + 0x194 + 4 * i, false)) continue;
+          const z = this.resolve(h + 0x194 + 4 * i);
+          this.listsWalkPost((o) => {
+            if (ram.r32(o + 0xb8) || !ram.r32(o) || ram.r32(o + 0x18) !== z) return;
+            if (ram.r32(o + 0xac) & 0x1000000 || ram.r32(o + 0x100) & 0x40000) return;
+            this.sendEvent(0, o, 0x1a00, 0, 0);
+            if (ram.r32(o + 0x18) === z || ram.r32(0x800608d0 | 0) === -1) this.kill(o, false);
+          });
+        }
+        break;
+      }
+      case 10: break; // FUN_80012E4C seeks the CD to a level file ahead of loading it: nothing to do here
+      case 11: {
+        // FUN_8002F0DC(1): a new game: the progress globals, the box records (80069718) and saved entity records cleared
+        for (const a of [0x8006cd7c, 0x8006cd20, 0x8006cb84, 0x8006cc00, 0x8006cd40, 0x8006cbd4, 0x8006cbd8, 0x8006cbdc,
+          0x8006cbe0, 0x8006cc28, 0x8006cc2c, 0x8006cda4, 0x8006cda8, 0x8006cdc8, 0x8006cc50, 0x8006cc54, 0x8006cc30,
+          0x8006cc34, 0x8006ccd8, 0x8006cb98, 0x8006cc6c, 0x8006cc70, 0x8006cc88, 0x8006cc8c, 0x8006cdb8, 0x8006cbcc]) ram.w32(a | 0, 0);
+        ram.w32(0x8006cc84 | 0, -1);
+        ram.w32(0x8006cbc0 | 0, 99);
+        ram.w32(0x8006ccd4 | 0, 99);
+        ram.w32(0x8006cdb4 | 0, -1);
+        ram.w32(0x8006cbd0 | 0, ram.r32(0x8006cbec | 0));
+        for (let i = 0; i < 0x200; i += 4) {
+          ram.w32((0x80069718 | 0) + i, 0);
+          ram.w32(G.entityRecords + i, 0);
+        }
+        break;
+      }
       case 20: {
-        this.count("command 20: analog stick");
-        this.pushC(obj, 0);
+        // the analog stick: with a pad that answers (80069920 = 0), its type; for the analog types 0x53 / 0x73 the
+        // left stick (80069926 / 80069927) into p[0] / p[1]
+        let type = 0;
+        if (ram.u8at(0x80069920 | 0) === 0) {
+          type = ram.u8at(0x80069921 | 0);
+          if ((type === 0x53 || type === 0x73) && p) {
+            ram.w32(p, ram.u8at(0x80069926 | 0));
+            ram.w32(p + 4, ram.u8at(0x80069927 | 0));
+          }
+        }
+        this.pushC(obj, type);
+        break;
+      }
+      case 21: {
+        // the model frame and matrix now rather than at the next update (FUN_8001A4A4, gool_object_transform 8001AA80)
+        this.physics.frameModel(obj);
+        this.physics.transform(obj);
         break;
       }
       default:
