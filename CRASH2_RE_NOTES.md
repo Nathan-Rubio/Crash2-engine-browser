@@ -62,8 +62,10 @@ save record 0, Crash's deaths fade the screen out, restore the record (he is bac
 on the saved path, the entities as they were) and fade back in. g_updateMask now runs as the game's (0x0C01FFFF,
 g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
-Next: fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes;
-zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
+Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
+(section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
+Next: the other zone renderers (0x800004, 0x200, 0x100, 0x40, DirnD) and object render modes 6, 8, 12, 19 with the
+emitter kinds; camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -127,6 +129,7 @@ zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
 | 800309A8 / 8002A8D0 | obb_world_box / solid_box_height | a turned (kind 1) solid's world box; a solid's top or bottom over a point |
 | 8002CB1C / 8002CC50 | wall_map_stamp_outline / collide_object_walls_turned | a solid's footprint outline every 8 cells; a turned solid's cuts in the wall map |
 | 8003EAD4 / 8002FFFC | points_rotate_translate / box_slice | points through a matrix (MVMVA, a shift) plus a translation; a turned box cut at a height (not yet set in Ghidra) |
+| 80020A24 / 8004299C / 800429D0 / 8004399C / 800439D4 / 80044980 / 800449B0 | zone_render_setup / world_water_setup / world_water_wave / world_cue_setup / world_cue_tri_emit / world_tint_setup / world_tint_tri_emit | the zone render flags and three of its world renderers (not yet set in Ghidra) |
 | 80030680 / 80030498 / 80030EC0 | point_in_quad / quad_plane_height / box_overlap_region | the turned-face tests of solid_box_height; 8002CC50's first test (not yet set in Ghidra) |
 | 8001E5FC | value_approach | a toward b by a step |
 | 8001A23C | entity_spawn_queue_run(zone, only) | runs the spawn/kill queue (8006302C, 12-byte entries, count 8005F3B8); see "The entity spawn queue" |
@@ -1054,10 +1057,69 @@ What the engine does (and does not do yet):
   timer (30 per second) and the distance shift from the polygon's B C D / A B C depth point, so animation and level of
   detail follow the game's rules. Pages are the raw 64 KB chunks; colour 0 is see-through; texels with bit 15 set are
   blended in the record's mode (only those texels, as on the GPU).
-- Not yet: the zone clear colour, fog and other render modes (80020A24), the game and orbit cameras (need the
-  camera paths and Crash), per-zone visibility, and 15-bit textures (none in the WGEO records anyway).
+- Not yet: per-zone visibility, 15-bit textures (none in the WGEO records anyway), and the zone renderers listed as
+  not ported in "Zone render flags".
 - The game timer was wrongly 8005F180 in `runtime.ts` before 2026-12-15: that is g_paused. g_gameTimer is 80060944
   (+1 per frame in frame_end, 800164AC).
+
+## Zone render flags (checked 2026-12-17 in Ghidra headless; `engine/src/gamecamera.ts` renderSettings, `worldview.ts`)
+
+FUN_80020A24, called by camera_setup_matrices (80017BC4) every frame, fills the render struct 80062A18 that
+world_render (80041E5C) gets: +0 &g_cameraPos, +4 80060824, +8 80060924, +0xC 80060774, +0x10 setup, +0x14 triangle,
++0x18 quad, +0x1C triangle emit, +0x20 quad emit. It starts from the defaults (world_render_set_default_handlers
+80011E24: 80042420 / 800426A0 / 80042548 / 80042818, setup LAB_8003DD0C = `jr ra`; 80062ACC = 1 object render mode,
+80062AE0 = 4, 80062AE4 = 3, 80062ADC = 3). The **zone render flags** 80062AD8 (also 8006CD4C) are property 0x185 of
+the camera settings item (800608DC) at g_cameraProgress, 0 when absent. Then, in this order (a later one replaces the
+handlers of an earlier one):
+
+| Flag | Reads | Setup / tri / quad / tri emit / quad emit | Levels | Ported |
+|---|---|---|---|---|
+| 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | no |
+| 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | no |
+| 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
+| 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
+| 0x800004 | ACC = 10, ADC = 0x12 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | no |
+| 0x200 | | 80043B5C / 80043B74 / 80043C48 / 80043C2C / 80043D34 | 19 1D 20 21 22 | no |
+| 0x100 | a50 = 8006CC38 << 4, ac0 = g[136] << 4, ac4 = g[137], object positions 8006CD50 / 8006CC48 | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | no |
+| 0x8000 | ac0 = g[136] << 4, ac4 = g[137] | 80044980 / default / default / 800449B0 / 80044A04 | 02 | yes |
+| 0x8 | prop 0x1B8: a48 = p0, a4c = p1; ac0 = g[136] | 8004299C / 80042AB8 / 80042B7C / 80042B44 / 80042C2C | 02 0A 0D 1E 23 | yes |
+| 0x20 | prop 0x1DE: ab4 = p0, ab8 = p1, abc = p2; AE4 = 8, AE0 = 0xC | 8004399C / default / default / 800439D4 / 80043A84 | 07 16 | yes (not AE0/AE4) |
+| 0x200000 | g[149] (8006CDC4) == 0: as 0x20; else a54 = g[149] | 8004599C / default / default / 800459A8 / 80045AB4 | 0F | the 0x20 case |
+| 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | no |
+| g_updateMask 0x1000000 | "DirnD" | 80045C18 / 80045D88 / 80045F40 / default emits | | no |
+
+(0x20000, in 15 17 18 19 1B 20 21 24, is the path-grid slide of the collision code, not a renderer.) g[136] / g[137] /
+g[149] are the GOOL globals 8006CB70 + 4·i; g[136] is set by the sewer script SeweC (0 or 0x8080). Without flags the
+default renderer does RTPT and uses the vertex colours as they are: no fog in most levels.
+
+World vertices: y bits 2-3 of the xy word (word bits 18-19) are the marks these renderers read; the default renderer
+ignores them. `worldmesh.ts` keeps them in the colour's fourth byte (bit 0 = word bit 18, bit 1 = word bit 19).
+
+**Water (flag 8).** Setup 8004299C: scratch 240 = a48 (timer shift), 96 = a4c (size shift), 424 = ac0 & 0xFFFFFF,
+204 = scratch 192 + 200 (the camera's x and z >> 8, written by world_render from param_3[0]). Triangles 80042AB8 /
+quads 80042B7C: for each vertex with word bit 18 set, 800429D0 moves the GTE vertex (VXY in s3, VZ in gp, camera
+relative: zone world record origin − camera, so adding scratch 204 back makes the phase world-fixed):
+sum = VZ + scratch204 + VXY; a = sum >> 4; flip = a & 0x20; a += g_gameTimer >> a48; if flip, a = −a. Then with
+i = a & 15, s = sin(64·i), c = sin(1024 − 64·i) (table 8005BCB0), each << 16 >> a4c, by bits 4-5 of a: 0 x += s,
+z += c; 1 x += c, z −= s; 2 x −= s, z −= c; 3 x −= c, z += s. (x is added into the packed word, so a carry out of x
+can move y by one; ignored.) On the disc a48 = 0 or 1 and a4c = 21 or 22 (moves of up to 128 or 64). Emitters 80042B44
+/ 80042C2C: when scratch 424 is non-zero, vertices with word bit 19 set take it as their colour (0x00BBGGRR).
+
+**Depth cue (0x20; 0x200000 while g[149] is 0).** Setup 8004399C: far colour RFC/GFC/BFC = (ab4 >> 16) & 0xFF0,
+(ab4 >> 8) & 0xFF0, ab4 & 0xFF0 (so colour bytes from bits 20-27, 12-19, 4-11), scratch 8 = ab8 (shift), scratch 16 =
+abc (start). Emitters 800439D4 / 80043A84: for each vertex, d = SZ − start; if d >= 0, IR0 = d << shift, RGBC = the
+vertex colour, DPCS (0x780010, sf = 1): colour + (far − colour)·IR0 / 4096, held to 0-255 (IR0 is a 16-bit register:
+past 0x7FFF it wraps negative and the colour brightens again). If all three colours end at 0 the triangle is drawn as
+a flat black POLY_F3 (0x20000000) instead (see-through texels filled; the engine keeps the texture). On the disc
+0x1DE is [0, 1, 18000] in 07 and [0, 1, 8000] in 0F: black from depth 8000 / 18000, fully black 2048 further.
+
+**Tint (0x8000).** Setup 80044980: far colour from g[136] << 4 as above, scratch 532 = g[137]. Emitters 800449B0 /
+80044A04: vertices with word bit 19 set get DPCS with IR0 = g[137].
+
+Engine: `GameCamera.renderSettings` does the property part each frame (the last renderer flag set wins; 0x1B8 and
+0x1DE values persist like the game's globals), `Player.renderGlobals` reads g[136], g[137], g[149], and the world
+vertex shader does the wave, the colour and DPCS per vertex (screen depth = clip w, world units). Objects and the
+stand-in marker are left alone. The page's "Fog and light" box turns the zone renderers off.
 
 ## Object models and drawing (checked 2026-12-16 in Ghidra; `engine/src/objmodel.ts`, `objmesh.ts`, every SVTX frame and every level's draws by `engine/test/objects.ts`)
 

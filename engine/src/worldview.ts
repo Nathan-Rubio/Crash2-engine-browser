@@ -36,6 +36,16 @@ uniform uint uTimer;
 uniform int uLodShift[32];
 uniform bool uModel;   // an object model (objmesh.ts): aTexture bit 30 = no flash colour, bit 31 = one-sided
 uniform vec4 uFlash;   // the object's flash colour (0-1) and how far toward it (DPCT by obj+0x26, 80043554)
+// the zone's world renderer (FUN_80020A24, gamecamera.ts renderSettings): 0 = the default one; 8 = water (8004299C,
+// triangles 80042AB8, quads 80042B7C, wave 800429D0, colours 80042B44 / 80042C2C); 0x20 = colours toward a far colour
+// with depth (8004399C, 800439D4 / 80043A84); 0x8000 = marked vertices' colours a fixed way toward one (80044980,
+// 800449B0 / 80044A04)
+uniform int uRenderer;
+uniform ivec2 uWaterArgs;   // property 0x1B8: timer shift, size shift
+uniform int uWaterSin[17];  // the game's sine at 0, 64, ..., 1024
+uniform uint uWaterColor;   // g[136] (8006CD90) & 0xFFFFFF, r in the low byte; 0 = none
+uniform ivec3 uFarColor;    // RFC, GFC, BFC as colour bytes
+uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000: the amount (IR0) in x
 out vec3 vColor;
 flat out uint vOneSided;
 out vec2 vUv;
@@ -44,9 +54,48 @@ flat out int vBlend;     // 3 = opaque
 
 uint word(uint i) { return texelFetch(uTable, ivec2(int(i & 1023u), int(i >> 10)), 0).r; }
 
+// 800429D0: the phase is the world x + z in steps of 16 (turned the other way where bit 9 of the sum is set) plus the
+// game timer >> shift, 64 steps to a turn; the vertex moves by the game's sine and cosine at that phase, << 16 >> size
+// (with 21 or 22, the only sizes on the disc, that is x and z; smaller sizes would reach y in the packed word)
+vec2 waterWave(vec3 p) {
+  int sum = int(p.x) + int(p.z);
+  int a = (sum >> 4) + int(uTimer >> uint(uWaterArgs.x));
+  int phase = ((sum >> 4) & 0x20) != 0 ? -a : a;
+  int i = phase & 15;
+  int s = (uWaterSin[i] << 16) >> uWaterArgs.y;
+  int c = (uWaterSin[16 - i] << 16) >> uWaterArgs.y;
+  int q = (phase >> 4) & 3;
+  ivec2 d = q == 0 ? ivec2(s, c) : q == 1 ? ivec2(c, -s) : q == 2 ? ivec2(-s, -c) : ivec2(-c, s);
+  return vec2(d);
+}
+
+// The GTE's DPCS with sf = 1 (cop2 0x780010): each colour byte moves toward the far colour by IR0 / 4096 (IR0 is the
+// 16-bit register: values past 4096 overshoot and are held to 0-255)
+vec3 depthCue(vec3 rgb, int ir0) {
+  ir0 = (ir0 << 16) >> 16;
+  ivec3 c = ivec3(rgb * 255.0 + 0.5);
+  ivec3 ir = clamp((uFarColor << 4) - (c << 4), -0x8000, 0x7fff);
+  ivec3 mac = (ir * ir0 + (c << 16)) >> 12;
+  return vec3(clamp(mac >> 4, 0, 255)) / 255.0;
+}
+
 void main() {
-  gl_Position = uMatrix * vec4(aPosition, 1.0);
+  vec3 position = aPosition;
   vColor = aColor.rgb;
+  // world vertices carry y bits 2-3 in the colour's fourth byte (worldmesh.ts)
+  uint marks = uModel ? 0u : uint(aColor.a * 255.0 + 0.5);
+  if (!uModel && uRenderer == 8) {
+    if ((marks & 1u) != 0u) position.xz += waterWave(position);
+    if ((marks & 2u) != 0u && uWaterColor != 0u)
+      vColor = vec3(float(uWaterColor & 255u), float((uWaterColor >> 8) & 255u), float((uWaterColor >> 16) & 255u)) / 255.0;
+  }
+  gl_Position = uMatrix * vec4(position, 1.0);
+  if (!uModel && uRenderer == 0x20) {
+    // the vertex's screen depth (SZ, held to 0-65535) past the start, << shift; nearer vertices keep their colour
+    int d = clamp(int(gl_Position.w), 0, 0xffff) - uCue.y;
+    if (d >= 0) vColor = depthCue(vColor, d << uCue.x);
+  }
+  if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
   vOneSided = uModel ? aTexture >> 31 : 0u;
   if (uModel && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
   uint texture = aTexture & 0xfffu;
@@ -166,6 +215,8 @@ interface Gpu {
 
 export class WorldView {
   textured = true;
+  /** The zones' world renderers (FUN_80020A24); off: the default one everywhere. */
+  effects = true;
   readonly position = [0, 0, 0];
   yaw = 0;
   pitch = 0;
@@ -213,7 +264,8 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip"]) {
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip",
+      "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -549,6 +601,7 @@ export class WorldView {
     // the game camera draws the current zone's worlds (sky first, as the zones list them); the others every world
     const zone = game ? this.camera!.zone : null;
     const shown = zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
+    this.setRenderer();
     const skies = shown.filter((w) => w.sky);
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -557,10 +610,37 @@ export class WorldView {
     const crash = this.objectsShown ? this.drawObjects(matrix) : false;
     if (this.camera && this.cameraMode !== "free" && this.marker && !crash) {
       gl.uniform1i(u.uTextured, 0);
+      gl.uniform1i(u.uRenderer, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
     if (this.player) this.drawFade(this.player.fade);
   }
+
+  /** The zone's world renderer and its settings for this frame (FUN_80020A24); the default one without a camera. */
+  private setRenderer(): void {
+    const gl = this.gl;
+    const u = this.uniforms;
+    const [g136, g137, g149] = this.player?.renderGlobals ?? [0, 0, 0];
+    const r = this.camera?.renderSettings(g149);
+    let renderer = r?.renderer ?? 0;
+    // 0x200000: the depth cue of 0x20 while g[149] is 0, else a renderer not ported yet (8004599C)
+    if (renderer === 0x200000) renderer = g149 === 0 ? 0x20 : 0;
+    // not ported yet: 0x800004 (80044A70), 0x200 (80043B5C), 0x100 (80042C70), 0x40 (80043D54), DirnD (80045C18)
+    if ((renderer !== 8 && renderer !== 0x20 && renderer !== 0x8000) || !this.effects) renderer = 0;
+    gl.uniform1i(u.uRenderer, renderer);
+    if (!r) return;
+    gl.uniform2i(u.uWaterArgs, r.water[0], r.water[1]);
+    if (!this.waveSines) this.waveSines = this.camera!.waveSines();
+    gl.uniform1iv(u.uWaterSin, this.waveSines);
+    gl.uniform1ui(u.uWaterColor, g136 & 0xffffff);
+    // the far colour: 0x20 splits property 0x1DE[0] (8004399C), 0x8000 splits g[136] << 4 (80044980): RFC from
+    // bits 20-27, GFC 12-19, BFC 4-11 of the word
+    const far = renderer === 0x8000 ? (g136 << 4) >>> 0 : r.cue[0] >>> 0;
+    gl.uniform3i(u.uFarColor, (far >>> 20) & 0xff, (far >>> 12) & 0xff, (far >>> 4) & 0xff);
+    if (renderer === 0x8000) gl.uniform3i(u.uCue, g137, 0, 0);
+    else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
+  }
+  private waveSines: number[] | null = null;
 
   private fadeProgram: { program: WebGLProgram; shade: WebGLUniformLocation } | null = null;
 

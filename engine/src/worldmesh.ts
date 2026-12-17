@@ -2,7 +2,7 @@
 // distance-picked textures (80042548 / 80042818) are chosen on the GPU every frame from the game timer and depth.
 import { oddPolygon, reachableRecords, type Scenery } from "./scenery.ts";
 
-/** Bytes per vertex: f32 x3 position, u8 x4 colour, f32 x3 depth point, u32 texture (see below). */
+/** Bytes per vertex: f32 x3 position, u8 x3 colour + the vertex flags (y bits 2-3), f32 x3 depth point, u32 texture. */
 export const WORLD_STRIDE = 32;
 
 /** Words before a world's animation words in the table: [animation count, record count, page layer + 1 (8 slots)]. */
@@ -91,7 +91,9 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
         const o = v++ * WORLD_STRIDE;
         for (let a = 0; a < 3; a++) out.setFloat32(o + 4 * a, s.positions[3 * k + a] + origin[a], true);
         const c = 4 * s.colorIndex[k];
-        for (let a = 0; a < 4; a++) out.setUint8(o + 12 + a, s.colors[c + a]);
+        for (let a = 0; a < 3; a++) out.setUint8(o + 12 + a, s.colors[c + a]);
+        // bit 0: the water renderer moves the vertex (y bit 2), bit 1: it may take the water colour (y bit 3)
+        out.setUint8(o + 15, s.vertexFlags[k]);
         for (let a = 0; a < 3; a++) out.setFloat32(o + 16 + 4 * a, point[a], true);
         out.setUint32(o + 28, (p.texture & 0xfff) | (corner << 12) | (base << 14), true);
       }

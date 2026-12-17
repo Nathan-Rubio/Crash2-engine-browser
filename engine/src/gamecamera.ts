@@ -872,6 +872,35 @@ export class GameCamera {
    * at the line from 0x1F9, moved by the camera's pitch and projection; with none the screen is cleared black.
    * Returns the colour above the split, the colour below and the split line (0-216, screen lines from the top).
    */
+  /**
+   * FUN_80020A24 (called by camera_setup_matrices 80017BC4 every frame): the zone render flags 80062AD8 are property
+   * 0x185 of the settings item (800608DC) at the progress (0 when absent), and they pick the world renderer: the
+   * last of 0x800004, 0x200, 0x100, 0x8000, 8, 0x20, 0x200000, 0x40 that is set wins (g_updateMask 0x1000000 after
+   * them). `water` is property 0x1B8 [timer shift, size shift] (80062A48 / 80062A4C, for flag 8) and `cue` property
+   * 0x1DE [far colour, depth shift, start depth] (80062AB4..BC, for 0x20, and for 0x200000 while g[149] is 0); both
+   * keep the last values found, as the game's globals do.
+   */
+  renderSettings(g149 = 0): { flags: number; renderer: number; water: [number, number]; cue: [number, number, number] } {
+    const at = this.progress;
+    const flags = this.settings ? (find(this.settings, 0x185, at, 0, 0)?.values[0] ?? 0) >>> 0 : 0;
+    let renderer = 0;
+    for (const bit of [0x800004, 0x200, 0x100, 0x8000, 8, 0x20, 0x200000, 0x40]) if (flags & bit) renderer = bit;
+    const read = (id: number, n: number) => {
+      const v = this.settings ? find(this.settings, id, at, 0, 0)?.values : undefined;
+      return v && v.length >= n ? v : null;
+    };
+    if (flags & 8) this.waterArgs = (read(0x1b8, 2)?.slice(0, 2) as [number, number]) ?? this.waterArgs;
+    if (flags & 0x20 || (flags & 0x200000 && g149 === 0)) this.cueArgs = (read(0x1de, 3)?.slice(0, 3) as [number, number, number]) ?? this.cueArgs;
+    return { flags, renderer, water: this.waterArgs, cue: this.cueArgs };
+  }
+  private waterArgs: [number, number] = [0, 0];
+  private cueArgs: [number, number, number] = [0, 0, 0];
+
+  /** The game's sine (table 8005BCB0) at 0, 64, ..., 1024: the 16 steps of a quarter turn the water wave uses. */
+  waveSines(): number[] {
+    return Array.from({ length: 17 }, (_, i) => this.trig.sin(64 * i));
+  }
+
   background(): { top: [number, number, number]; bottom: [number, number, number]; split: number } {
     const rgb = (c: number): [number, number, number] => [c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff];
     const v = this.rot ? find(this.rot, 0x1fa, this.progress, 0, 0)?.values : undefined;

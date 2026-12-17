@@ -193,6 +193,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
   }
   view.load({ worlds, pages, start, camera, player, layers });
   view.textured = $<HTMLInputElement>("textured").checked;
+  view.effects = $<HTMLInputElement>("effects").checked;
   setCamera(camera ? cameraChoice : "free");
   return `${worlds.size - skies} worlds and ${skies} sky domes, ${polygons} polygons` +
     (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "") +
@@ -409,8 +410,10 @@ setInterval(() => {
   const info = view?.playerInfo() ?? "";
   crashLine.textContent = info ? ` · ${info}` : "";
 }, 250);
-// Not in the Crash 2 view yet: the zone effects
-$<HTMLInputElement>("effects").disabled = true;
+// the zones' world renderers (water, depth cue); off = the game's default renderer everywhere
+$<HTMLInputElement>("effects").addEventListener("change", (e) => {
+  if (view) view.effects = (e.target as HTMLInputElement).checked;
+});
 // the objects the GOOL runtime draws (models; needs the program file)
 $<HTMLInputElement>("objects").addEventListener("change", (e) => {
   if (view) view.objectsShown = (e.target as HTMLInputElement).checked;

@@ -145,6 +145,15 @@ export class Player {
     return !this.obj || (this.rt.ram.r32(G.updateMask) & 2) !== 0;
   }
 
+  /**
+   * The GOOL globals the zone renderers read (FUN_80020A24): g[136] (8006CD90, the water colour / far colour),
+   * g[137] (8006CD94, how far toward it) and g[149] (8006CDC4: non-zero switches flag 0x200000's renderer).
+   */
+  get renderGlobals(): [number, number, number] {
+    const r = this.rt.ram;
+    return [r.r32(0x8006cd90) >>> 0, r.r32(0x8006cd94) | 0, r.r32(0x8006cdc4) | 0];
+  }
+
   /** The fade frame_end drew (FUN_80016B08): 0 none, else the level (0-255) subtracted, or added when `adds`. */
   get fade(): { shade: number; adds: boolean } {
     return { shade: this.rt.fadeShade, adds: this.rt.fadeAdds };
