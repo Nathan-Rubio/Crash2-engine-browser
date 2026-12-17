@@ -3,10 +3,12 @@
 // wall map (8002DE08, 8003C88C) and its nearest free cell (8002E280), a ceiling (8002BC38, 8002B57C) and the zone
 // check (8002BF58). It is Crash 1's collision (engine/src/collision.ts, move_with_collision 8002BE8C there) with
 // Crash 2's changes. The context record the game keeps at 80067FE4 (leaf cache, query box, results) lives here.
-// Not ported yet (counted): the solid objects (the list at 8006CDFC, 8006CB6C entries, filled by FUN_8002C324:
-// standing on crates, objects as walls and ceilings); the path-grid slide (FUN_8002E884) for camera paths whose
-// property 0x185 has 0x20000.
+// The solid objects (the list solids.ts keeps, filled by FUN_8002C324) take part in the floor (8002A554), the walls
+// (8002D6E4) and the ceiling (8002B57C), and make the contacts (FUN_8001A710) the scripts read in +0x58.
+// Not ported yet (counted): the path-grid slide (FUN_8002E884) for camera paths whose property 0x185 has 0x20000;
+// the floor and wall tests of turned (kind 1) boxes.
 import type { GoolRuntime } from "./runtime.ts";
+import { boxesOverlap } from "./solids.ts";
 
 const NONE = -999999999; // the game's "nothing found" (0xC4653601)
 const CTX = 0x80067fe4 | 0; // the collision context (only +0x1040, the solid floor, is read outside this file)
@@ -15,7 +17,6 @@ const C = {
   stuck: 0x8005f2d0 | 0, // a move that got nowhere last time, kept at 8005F4A0..A8
   stuckMove: 0x8005f4a0 | 0,
   pathFlags: 0x80062ad8 | 0, // the camera settings item's property 0x185 (world_render_mode_from_zone? 80020A24)
-  solidCount: 0x8006cb6c | 0,
   waterLevel: 0x8006cd48 | 0,
   discTable: 0x8005bc18 | 0, // 32 rows: the object's footprint stamped into the wall map (copied by 8002CAB8)
   searchTable: 0x8005b520 | 0, // 152 (a, b) pairs: the order free cells are looked for
@@ -59,6 +60,8 @@ export class WorldCollision {
   /** ctx +0x1040 / +0x1044: the last floor step's solid and ground averages (0 for none). */
   solidFloor = 0;
   groundFloor = 0;
+  /** ctx +0x1048: the solid object floor of the last floor step (0 for none). */
+  objectFloor = 0;
 
   constructor(rt: GoolRuntime) {
     this.rt = rt;
@@ -278,9 +281,22 @@ export class WorldCollision {
     if (ram.r32(obj + 0x100) & 0x40) ground = solid = NONE;
     this.solidFloor = solid === NONE ? 0 : solid;
     this.groundFloor = ground === NONE ? 0 : ground;
-    // solid objects (FUN_8002A554): not ported yet
     let status = 0x40001;
-    if (ram.r32(C.solidCount) > 0) rt.count("collision: object floors (FUN_8002A554)");
+    // solid objects (collide_object_floors 8002A554): the highest top reached counts as a solid floor, one higher
+    let lift = 0;
+    const top = this.objectFloors(obj, cur, cand);
+    this.objectFloor = top === NONE ? 0 : top;
+    if (top !== NONE && (solid === NONE || solid <= top)) {
+      status = 1;
+      const on = ram.r32(obj + 0x58);
+      if (on) {
+        // a platform with +0xAC & 0x400000 lifts what lands on it further; +0x4000 after 3 frames off the ground
+        if (ram.r32(on + 0xac) & 0x400000) lift = 0x19000;
+        if ((ram.r32(obj + 0xdc) - ram.r32(obj + 0x110)) >>> 0 > 3) status = 0x4001;
+      }
+      status |= 0x200000;
+      solid = top;
+    }
     const vy = ram.r32(obj + 0x88);
     if ((solid === NONE && ground === NONE) || vy > 0) {
       if (vy > 0) ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) & 0xffdbbffe);
@@ -293,10 +309,15 @@ export class WorldCollision {
     }
     const objY = ram.r32(obj + 0x64);
     // ground cells (class 0) never lift the object; the others lift it by up to the step height
-    const highest = solid === NONE ? objY : objY + this.stepHeight;
+    const highest = solid === NONE ? objY : objY + this.stepHeight + lift;
     let y: number;
     if (highest < floor + 1) y = cur[1];
-    else y = cand[1] <= floor + 1 ? floor + 1 : cand[1];
+    else if (cand[1] <= floor + 1) {
+      y = floor + 1;
+      // lifted onto a solid object: it is told it is stood on (+0xA8 |= 0x4000)
+      const under = ram.r32(ram.r32(obj + 8) + 0x48);
+      if (status & 0x200000 && under) ram.w32(under + 0xa8, ram.r32(under + 0xa8) | 0x4000);
+    } else y = cand[1];
     cand[1] = y;
     q[1] = y;
     q[4] = y + h;
@@ -308,6 +329,139 @@ export class WorldCollision {
     ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | status);
     ram.w32(obj + 0x110, ram.r32(0x8006cb64 | 0));
     return highest;
+  }
+
+  // ---- solid objects (solids.ts has the list and its box tests) ----
+
+  /**
+   * The mover's own rules for a solid object `s` (collide_object_floors 8002A554 and collide_object_walls 8002D6E4
+   * share them): enemies (category 0x300) without state flags 0x1012, and objects with +0x100 & 0x20, are not solid
+   * while the mover attacks (+0x100 & 0x10 or effect 5); a mover with +0x100 & 0x10000 passes through everything,
+   * unless the object has +0x100 & 0x10000 too.
+   */
+  private passesThrough(mover: number, s: number): boolean {
+    const ram = this.rt.ram;
+    const attacking = (ram.r32(mover + 0x100) & 0x10) !== 0 || ram.r32(mover + 0x108) === 5;
+    const soft =
+      (this.rt.solids.category(s) === 0x300 && (ram.r32(s + 0xb0) & 0x1012) === 0) || (ram.r32(s + 0x100) & 0x20) !== 0;
+    return ((attacking && soft) || (ram.r32(mover + 0x100) & 0x10000) !== 0) && (ram.r32(s + 0x100) & 0x10000) === 0;
+  }
+
+  /**
+   * collide_object_floors (8002A554): the highest solid object top under the mover at `cand` (x/z ±0x4B00), at most
+   * 0xF424 above its feet (more when it is falling); returns that top + 1, or NONE. The last box reached, solid or
+   * not, becomes a contact (FUN_8001A710); the one stood on is recorded in data +0x48 and gets +0xA8 |= 0x4000.
+   */
+  private objectFloors(obj: number, cur: number[], cand: number[]): number {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const solids = rt.solids;
+    const n = solids.count;
+    if (n === 0) return NONE;
+    let result = NONE;
+    let best = NONE;
+    let limit = cand[1] + 0xf424;
+    if (cur[1] - cand[1] > 0) limit += cur[1] - cand[1];
+    const q = this.query;
+    q.splice(0, 6, cand[0] - 0x4b00, cand[1], cand[2] - 0x4b00, cand[0] + 0x4b00, cand[1] + this.height(obj), cand[2] + 0x4b00);
+    const data = ram.r32(obj + 8);
+    let last = 0;
+    for (let i = 0; i < n; i++) {
+      const e = solids.entry(i);
+      const s = ram.r32(e + 4);
+      // (the game's test of +0xAC & 0x400000 against 1 here never passes, so the limit always applies)
+      const top = solids.boxHeight(e, q, true, true, best, limit);
+      if (top === NONE) continue;
+      last = e;
+      if (!(ram.r32(s + 0xac) & 0x20000) || this.passesThrough(obj, s)) continue;
+      const m = ram.r32(obj + 0x100);
+      if ((m & 0xa00000) === 0x200000 && !(ram.r32(s + 0xb0) & 0x200000)) {
+        // a mover with +0x100 & 0x200000 only stands on objects with +0x100 & 0x200 (& 8: with bit 31)
+        if (!(m & 8) ? !(ram.r32(s + 0x100) & 0x200) : ram.r32(s + 0x100) >= 0) continue;
+      }
+      ram.w32(s + 0xa8, ram.r32(s + 0xa8) | 0x4000);
+      result = top + 1;
+      ram.w32(data + 0x48, s);
+      best = top;
+    }
+    if (last) {
+      const kind0 = (ram.r32(last) & 7) === 0;
+      solids.contact(obj, [...q], ram.r32(last + 4), kind0 ? solids.box8(last) : null);
+    }
+    return result;
+  }
+
+  /**
+   * collide_object_walls (8002D6E4): solid objects (+0xAC & 0x10000) near the mover go into the wall map as boxes
+   * (shrunk by their inset +0x128), with the footprint outline every 8 cells when `contacts`; every object whose box
+   * then covers the wanted cell, or (kind 0) overlaps the mover's own box (data +0x30..+0x44), becomes a contact.
+   * The retry after being stuck (wall_map_resolve 8002E280) calls it with the target at the centre and no contacts.
+   */
+  private objectWalls(cur: number[], cand: number[], obj: number, contacts: boolean): void {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const solids = rt.solids;
+    const n = solids.count;
+    if (n === 0) return;
+    const wallsOn = !this.wallsOff(obj);
+    const on = ram.r32(obj + 0x58);
+    const tz = cellTrunc(cand[2] - cur[2]) + 16;
+    const tx = cellTrunc(cand[0] - cur[0]) + 16;
+    let row = 0, bit = 0, kept = 0;
+    if (tx >>> 0 < 32 && tz >>> 0 < 32) {
+      row = tz;
+      bit = 0x80000000 >>> tx;
+      kept = this.wallMap[row] & bit;
+    }
+    const data = ram.r32(obj + 8);
+    const d = (o: number) => ram.r32(data + o);
+    const own = [cur[0] + d(0x30), cur[1] + d(0x34), cur[2] + d(0x38), cur[0] + d(0x3c), cur[1] + d(0x40), cur[2] + d(0x44)];
+    // the region searched; its x max is taken from the box's z max (as the game has it)
+    const region = [
+      Math.min(own[0], cur[0] - 0x7fbc) - 0x6400,
+      own[1],
+      Math.min(own[2], cur[2] - 0x7fbc) - 0x6400,
+      Math.max(own[5], cur[0] + 0x7fbc) + 0x6400,
+      own[4],
+      Math.max(own[5], cur[2] + 0x7fbc) + 0x6400,
+    ];
+    for (let i = 0; i < n; i++) {
+      const e = solids.entry(i);
+      const s = ram.r32(e + 4);
+      const kind = ram.r32(e) & 7;
+      const box = solids.worldBox(e);
+      if (!(s !== on || !contacts || region[1] < box[4]) || !boxesOverlap(region, box)) continue;
+      const solid =
+        wallsOn &&
+        (ram.r32(s + 0xac) & 0x10000) !== 0 &&
+        !this.passesThrough(obj, s) &&
+        !(ram.r32(s + 0xa8) & 0x4000) &&
+        (solids.headerKind(s) !== 0xe || region[1] < box[1]);
+      if (solid) {
+        this.wallMap[row] &= ~bit;
+        if (kind === 0) {
+          const inset = ram.r32(s + 0x128);
+          const xa = cellTrunc(box[0] + inset - cur[0]), za = cellTrunc(box[2] + inset - cur[2]);
+          const xb = cellTrunc(box[3] - inset - cur[0]), zb = cellTrunc(box[5] - inset - cur[2]);
+          this.stampBox(xa, za, xb, zb, true);
+          if (!contacts) continue;
+          const fp = (x: number, z: number) => { if (Math.abs(x) < 32 && Math.abs(z) < 32) this.stamp(x, z); };
+          for (let x = xa; x < xb; x += 8) fp(x, za);
+          for (let z = za; z < zb; z += 8) fp(xb, z);
+          for (let x = xb; xa < x; x -= 8) fp(x, zb);
+          for (let z = zb; za < z; z -= 8) fp(xa, z);
+        } else {
+          rt.count("solid objects: turned boxes as walls (FUN_8002CC50)");
+        }
+        const hit = this.wallMap[row] & bit;
+        if (contacts && hit) {
+          kept |= hit;
+          solids.contact(obj, own, s, kind === 0 ? box : null);
+        }
+      }
+      if (kind === 0 && contacts && boxesOverlap(own, box)) solids.contact(obj, own, s, box);
+    }
+    this.wallMap[row] |= kept;
   }
 
   // ---- walls (8002DE08) ----
@@ -344,7 +498,7 @@ export class WorldCollision {
     return (this.currentZoneFlags() & 0x100000) !== 0 || (this.rt.ram.r32(obj + 0x100) & 0x10000000) !== 0;
   }
 
-  private wallsStep(cur: number[], obj: number): void {
+  private wallsStep(cur: number[], cand: number[], obj: number): void {
     const ram = this.rt.ram;
     if (!this.wallsOff(obj)) {
       this.wallMap.fill(0);
@@ -354,8 +508,8 @@ export class WorldCollision {
       const y = ram.r32(obj + 0x64);
       this.buildWallMap(invincible, y + this.stepHeight, y + FEET, cur[1] + this.height(obj), cur[0], cur[2]);
     }
-    // objects as walls (FUN_8002D6E4): not ported yet
-    if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object walls (FUN_8002D6E4)");
+    // solid objects as walls, and the contacts they make
+    this.objectWalls(cur, cand, obj, true);
   }
 
   /** FUN_8002DF68 */
@@ -427,7 +581,8 @@ export class WorldCollision {
     ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x8000);
     if (this.wallMapAdd(false, 0, cur)) {
       this.wallMapAdd(true, 1, cur);
-      if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object walls (FUN_8002D6E4)");
+      // solid objects again, with the wanted cell at the centre and no contacts
+      this.objectWalls(cur, cur, obj, false);
     }
     return this.resolveWalls(cur, tx, tz, obj, 0x100);
   }
@@ -454,8 +609,19 @@ export class WorldCollision {
     } else {
       q.splice(0, 6, cand[0] - 0x4b00, cand[1] - (tall ? 0xa640 : idiv(h, 4)), cand[2] - 0x4b00, cand[0] + 0x4b00, cand[1] + (tall ? 0x53200 : h * 2), cand[2] + 0x4b00);
     }
-    // objects with +0xAC & 0x8000000 (crates broken from below): not ported yet
-    if (ram.r32(C.solidCount) > 0) this.rt.count("collision: object ceilings (FUN_8002B57C)");
+    // solid objects with +0xAC & 0x8000000 (crates broken from below) not stood on this frame: the lowest bottom
+    let objLow = NONE, hitObj = 0;
+    const solids = this.rt.solids;
+    for (let i = 0; i < solids.count; i++) {
+      const e = solids.entry(i);
+      const s = ram.r32(e + 4);
+      if (!(ram.r32(s + 0xac) & 0x8000000) || ram.r32(s + 0xa8) & 0x4000) continue;
+      const b = solids.boxHeight(e, q, false, true, objLow, NONE);
+      if (b !== NONE) {
+        objLow = b;
+        hitObj = s;
+      }
+    }
     q[0] = cand[0] - 0x2580;
     q[2] = cand[2] - 0x2580;
     q[3] = cand[0] + 0x2580;
@@ -477,6 +643,19 @@ export class WorldCollision {
       if (b[1] + b[4] < q[4]) world = b[1] + b[4];
     }
     if (world !== NONE) ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x80);
+    if (objLow !== NONE && (world === NONE || objLow < world)) {
+      // bumped from below: both get +0xA8 |= 0x80, and the object gets event 0x1700 unless the mover is falling
+      // away from it
+      ram.w32(hitObj + 0xa8, ram.r32(hitObj + 0xa8) | 0x80);
+      ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) | 0x80);
+      if (ram.r32(obj + 0x88) >= 0 || ram.r32(hitObj + 0x88) < 0) {
+        const argv = this.rt.scratch(1);
+        ram.w32(argv, 0x6400);
+        this.rt.sendEvent(obj, hitObj, 0x1700, 1, argv);
+        this.rt.releaseScratch(1);
+      }
+      if (!(ram.r32(obj + 0x100) & 0x200000)) return objLow;
+    }
     if (!swim && world > cand[1] + h) world = NONE;
     return world;
   }
@@ -562,7 +741,7 @@ export class WorldCollision {
     const ram = this.rt.ram;
     const cand = [cur[0] + s[0], cur[1] + s[1], cur[2] + s[2]];
     this.floorStep(obj, cur, cand);
-    this.wallsStep(cur, obj);
+    this.wallsStep(cur, cand, obj);
     const tx = cellTrunc(cand[0] - cur[0]) + 16;
     const tz = cellTrunc(cand[2] - cur[2]) + 16;
     const r = this.resolveWalls(cur, tx, tz, obj, 0);

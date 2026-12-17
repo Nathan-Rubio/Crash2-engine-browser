@@ -44,9 +44,12 @@ Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `o
 frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
 vertex colours, flash colour and one-sided faces. Render mode 1 only; sprites and text not yet.
-Next: the solid objects (touch registration 8002C324: crates to stand on, object walls) and
-object-to-object collision (opcode 0x43); the entity spawn queue (8001A23C); fog and the zone render modes; camera
-modes 4, 8, 10 and the special follow modes.
+Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
+`collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
+ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
+spins enemies.
+Next: the entity spawn queue (8001A23C); the world probes of opcode 0x43 (sub-ops 1-6); turned (kind 1) solid boxes;
+fog and the zone render modes; camera modes 4, 8, 10 and the special follow modes.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -102,7 +105,13 @@ modes 4, 8, 10 and the special follow modes.
 | 8002DE08 / 8003C88C / 8002E280 | collide_walls_step / wall_map_build / wall_map_resolve | walls; also wall_map_cell_free 8002DF68, wall_map_add_steps 8002DFA8, wall_map_stamp_box 8002CB68 |
 | 8002BC38 / 8002B57C / 8003D040 | collide_ceiling_step / collide_ceiling_scan / octree_cells_lowest_bottom | ceilings |
 | 8002BF58 / 80027DEC | collide_zone_check / zone_find_neighbour_at | the object's zone (+0x18), falling out of the zones |
-| 8002A554 / 8002D6E4 / 8002E884 | collide_object_floors / collide_object_walls / collide_path_grid_slide? | not ported |
+| 8002A554 / 8002D6E4 / 8002B57C | collide_object_floors / collide_object_walls / collide_ceiling_scan | the solid objects' floors, walls and ceilings (see "Solid objects and touches") |
+| 8002E884 | collide_path_grid_slide? | not ported |
+| 8002C324 / 8002CA1C / 8002CA98 | solid_register / solid_pop / gool_frame_reset? | the solid list (pointers 8006CDFC, count 8006CB6C, next free 8006CB68, entries 8006CF7C) |
+| 8001A710 | object_contact(a, aBox, b, bBox) | +0x58 both ways (nearest wins), inset +0x128 → +0xA8 0x1000 |
+| 80030EC0 / 80030D98 | box_touches_box / point_in_box | the solid list's box tests |
+| 800309A8 / 8002A8D0 | obb_world_box / solid_box_height | a turned (kind 1) solid's world box; a solid's top or bottom over a point (kind 1 not ported) |
+| 8002CB1C / 8002CC50 | wall_map_stamp_outline / collide_object_walls_turned? | a solid's footprint outline every 8 cells; walls of turned solids (not ported) |
 | 8001E5FC | value_approach | a toward b by a step |
 | 8001A23C | entity_spawn_queue_run | the spawn/kill queue (80063020, count 8005F3B8): 0x13C spawns from the current zone's first 8 neighbours, 0x13B kills |
 | 8001AA80 | gool_object_transform | an object's model matrix and scale into its data block, by draw kind (table 8005B650) |
@@ -426,10 +435,9 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 `jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
 return handler runs, as at 8003AADC.
 
-**Not ported yet (kept to their stack effects; the test counts each call):** touch registration (8002C324) and the
-solid-object parts of world collision (see "World collision"), the drawing matrices (gool_object_transform
-8001AA80), the analog stick and demo playback in pad_update 800158E0, sound (ops 0x41, 0x42, voice release in kill), world
-collision (op 0x43 sub-ops 1-6, misc 14, event selectors 1-5), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
+**Not ported yet (kept to their stack effects; the test counts each call):** turned (kind 1) solid boxes in the
+object floors and walls (see "Solid objects and touches"), the analog stick and demo playback in pad_update 800158E0, sound (ops 0x41, 0x42, voice release in kill), world
+collision probes (op 0x43 sub-ops 1-6), vector sub-ops 1 and 3-7, the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600), the
 request queue 0x48 (FUN_80025FDC), op 0x2E (FUN_8001EAD8), zone lookup misc 9 (FUN_80027DEC), misc 10 (jump table
 80010878), misc 13 nearest object, misc 15 (FUN_8003670C), game commands 0-7 / 10 / 11 / 20 / 21, stacked box links
@@ -528,8 +536,8 @@ steps as `rate · dt / 1024` (toward zero), dt = `g_prevFrame` (80063450) +0x14 
 9. +0xAC & 0x200000: a platform carries what stands on it (+0x58): moved by its own motion, turned about it by its
    rotation change (transform_local_point 8001E8E4).
 10. +0xAC & 0x20 gravity: vy −= 4000 · dt, not below −0x2EE000.
-11. +0xAC & 0x10 near the player (box 0x7D000 × 0xAF000 × 0x7D000, else +0xA8 |= 0x8000): FUN_8002C324 registers
-    it (each model part) for touching (not ported).
+11. +0xAC & 0x10 near the player (box 0x7D000 × 0xAF000 × 0x7D000, else +0xA8 |= 0x8000): solid_register 8002C324
+    puts it on the solid list (every box of a model frame, else part −1); see "Solid objects and touches".
 
 **gool_object_effect**: +0x108 kinds: 2 pulse (light +0x24 from the game timer), 3 for 0x1C3 frames, 4 for 0x3C,
 5 for 0x25A (or until +0x100 & 0x20000000), 6/7 for 0x10 frames then +0xAC |= 0x80; others clear +0x24. Then the
@@ -588,7 +596,7 @@ the callback 8002A1B8. **The floor is the average top** (class 0 → ground aver
 can stand a little inside a cell. +0x100 & 0x40: no floors. No floor or vy > 0 → none (vy > 0 clears flags &
 0xFFDBBFFE). floor = solid (status 0x40001) else ground (status 1); if obj.y (+ step with a solid floor) < floor + 1 →
 y = cur.y, else y = max(cand.y, floor + 1). Landing: +0x114 = vy, vy = 0, flags |= status, +0x110 = frame.
-Object floors (collide_object_floors 8002A554, the solid list 8006CDFC / count 8006CB6C): **not ported, counted**.
+Object floors (collide_object_floors 8002A554): see "Solid objects and touches".
 **Cell codes** (callback 8002A1B8, jump table 800104AC, codes 1-38): 1 → 0x700, 2 → 0xC00, 3 → 0x2100, 4 → 0x1F00
 (0x900 for +0x100 & 0x40000000 on class 0), 5 → 0x1E00, 6 → 0xD00, 7-10 → 0x1200 (flags |= 0x2000, no 0x400), 11 →
 0x900, 12 → 0x2300, 13 → 0x3300, 14 → 0x3500 (flags |= 0x2000400; ice: Crash slides, state 5, in level 11),
@@ -600,7 +608,8 @@ or invincible: effect 2-4 or +0xB0 & 2) from 0x3200 above the feet; each wall ce
 (8005BC18, 32 rows). wall_map_resolve (8002E280) searches the 152 pairs at 8005B520 for the nearest free cell; when
 stuck: depth > 0xFF or riding (+0x58's GOOL header word 0 == 0x22) → flags |= 0x100000 and no move; else flags |=
 0x8000, the step cells are cleared and re-stamped (wall_map_add_steps 8002DFA8, which keeps a stale depth register
-for the cell height; kept) and it searches again with depth 0x100. Object walls (8002D6E4): **not ported, counted**.
+for the cell height; kept) and it searches again with depth 0x100. Object walls (8002D6E4): see "Solid objects and
+touches".
 **Ceiling** (8002BC38 / 8002B57C / 8003D040, the lowest bottom of class 0/1/5 cells over x/z ±0x2580 up to
 cand.y + 5H/4): flags |= 0x80 when one is found; if it is below the head and the object is not grounded, y = ceiling −
 H − 1 (swimmers approach at 20000 per step with value_approach 8001E5FC and get event 0x3300), vy > 0 → 0.
@@ -615,8 +624,65 @@ room, 32 spawn records), 07, 09 and 1C the start has no collision cell in its co
 the start zone's box), so the start must be set up by code not ported yet; level 03 (Tiny) gets a known script loop:
 Taz3C's event 3 handler (@182) picks platforms (entities 100-108, TazOC) until one is in state 1 (state flag 8), but
 event 3 comes while they are still rising (state 4); who sends it depends on object-to-object collision (opcode 0x43),
-not ported. In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
+not ported (the solid objects did not change this: no event reaches Taz3C through gool_send_event). In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
 edge, and falls into it otherwise (no object fills it).
+
+## Solid objects and touches (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/solids.ts` and `collision.ts`, checked on every level by `engine/test/touch.ts`)
+
+**The solid list.** Each frame `gool_frame_reset?` (8002CA98, from gool_update_all) empties it: pointer array
+8006CDFC, count 8006CB6C, next free byte 8006CB68 in the 0x1000-byte buffer 8006CF7C. More than 0x5F entries pops the
+last one first (solid_pop 8002CA1C). Entry kind 0 is 8 words: [0, object, x0, y0, z0, x1, y1, z1] (a world box);
+kind 1 is 0x11 words: the local box at +8, the position at +0x20 and its world box at +0x2C, built by obb_world_box
+800309A8 with mat3_apply 80018194 from the data block's matrix (as shorts).
+
+**solid_register(obj, part)** (8002C324), from gool_object_physics (8001E2E4-8001E3A4) for objects with +0xAC & 0x10
+near the player (vec_outside_box 800310EC, 0x7D000 × 0xAF000 × 0x7D000):
+- Model animations register every box of the frame; others part −1. Part −2 is part 0 when the animation
+  (+0xE8) has kind byte 1; part −1 is the position ± scale · 200 >> 4.
+- Boxes come from the SVTX frame (data +0x20): count at +0xC, 0x28-byte records from +0x18 (+0 kind, +4..+0xC offset,
+  +0x10..+0x24 min / max, all × 256). The offset goes through transform_local_point 8001E8E4 unless the object is
+  unrotated with scale.x 0x1000, then is scaled. Kind 0 boxes turn by quarter yaws (at a half turn only z is mirrored).
+- Path flags 80062AD8 & 0x200 with the player's +0x100 & 0x20000000 widen x and z by 41000.
+
+**object_contact(a, aBox, b, bBox)** (8001A710): the two become each other's +0x58, unless a already touches a
+nearer object (vec_distance_approx 80030FEC); if b has +0x100 & 0x800 only b +0x58 = a is set. A positive inset
+(+0x128) gives +0xA8 |= 0x1000.
+
+**passesThrough(mover, solid)**: ((mover +0x100 & 0x10 or effect 5) and ((solid category 0x300 and not solid +0xB0 &
+0x1012) or solid +0x100 & 0x20)) or mover +0x100 & 0x10000; never when solid +0x100 & 0x10000.
+
+**Object floors** (collide_object_floors 8002A554, in collide_floor_step 8002B164): solids with +0xAC & 0x20000 that
+the mover does not pass through, under x/z ± 0x4B00 from y to y + H; the limit is the candidate y + 0xF424 (plus the
+fall). The game's `& 0x400000 != 1` test never passes. The top comes from solid_box_height 8002A8D0 (kind 0 ported;
+kind 1 counted and skipped). Platforms that carry (+0xAC & 0x200000) have their own rules. Accepted: solid +0xA8 |=
+0x4000, data +0x48 = solid, result top + 1; the last box hit becomes a contact. In the floor step: object top ≥ world
+floor → status 1 (0x4001 when dc − 110 > 3) | 0x200000; standing on a 0x400000 platform lifts by 0x19000. So Crash
+stands on a crate at its box top + 2.
+
+**Object walls** (collide_object_walls 8002D6E4, from collide_walls_step with the candidate and from the
+wall_map_resolve retry with the current position): the region comes from the mover's box (data +0x30..+0x44) with a
+game bug kept: the x max uses the box's z max. Solids: walls on, +0xAC & 0x10000, not passed through, not +0xA8 &
+0x4000 (what the mover stands on), and GOOL header kind ≠ 0xE (or below it). The target cell bit is cleared, the box
+less its inset is stamped (wall_map_stamp_box 8002CB68) and, when contacts are on, its footprint outline every 8 cells
+(wall_map_stamp_outline 8002CB1C → 8003CBF0). Contact when the target bit is set, or (kind 0) the mover's box
+overlaps. Kind 1 boxes go through 8002CC50 (counted, not ported).
+
+**Object ceilings** (collide_ceiling_scan 8002B57C): solids with +0xAC & 0x8000000, not +0xA8 & 0x4000. The lowest
+bottom below the world ceiling gives both objects +0xA8 |= 0x80; event 0x1700 (argument 0x6400) goes to the solid if
+the mover's vy ≥ 0 or the solid's vy < 0; the object's bottom is the ceiling unless the mover has +0x100 & 0x200000.
+
+**GOOL event selectors** (gool_event_step 8001CEDC): 1 box vs box (both registered with part −2, then two pops; a
+sender with no box reads address 8 in the game, counted); 2 the target's position inside the sender's box; 3 / 4 as 2
+/ 1 for categories 0x300 / 0x400 only; 5 category check, then the target's box against the sender's position ±
++0x90..+0x98, and from the 4th object on only every 5th is tested. The box at +8 is used even for kind 1 entries.
+**Misc 14**: the link object's box (part −2) contains point p → push 1, else 0; then pop.
+
+**On the disc** (`test/touch.ts`: each case a fresh run of the start zone and its neighbours, 150 frames of warm-up,
+then Crash put above a crate, beside a crate walking into it, or beside an enemy spinning): 44 of the 58 crates
+nearest the starts are landed on at their top + 2, 38 of them react (bounce state, break); 35 stop Crash; 14 of 48
+enemies react to a spin. The rest are out of reach (other crates or the level in the way; in levels 1D and 22 the polar bear (BerOC) puts
+Crash in its riding state, so the test cannot drop him onto the crates). In the browser (level 23) Crash lands on a crate and walks into
+a crate stack and stops against it. Not checked against DuckStation yet.
 
 ## Zones and the game camera (checked 2026-12-15 in Ghidra; ported in `engine/src/gamecamera.ts`, run on all 38 levels by `engine/test/camera.ts`)
 

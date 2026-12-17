@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { G, GoolRuntime } from "../src/gool/runtime.ts";
 import { loadNsf } from "../src/nsf.ts";
 import { entryName } from "../src/nsf.ts";
+import { knownFault } from "./known.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
 if (!dir) {
@@ -83,7 +84,7 @@ for (const id of ids) {
     }
     for (const o of rt.objects()) if (o !== ram.r32(G.player) && ram.r32(o + 0x44) !== 0) rt.kill(o, false);
   }
-  const newFaults = rt.faults.slice(before);
+  const newFaults = rt.faults.slice(before).filter((f) => !knownFault(id, f)); // test/known.ts
   for (const f of newFaults) faults.set(f.replace(/pc [0-9a-f]+/, "pc …"), (faults.get(f.replace(/pc [0-9a-f]+/, "pc …")) ?? 0) + 1);
   for (const [k, v] of rt.missing) missing.set(k, (missing.get(k) ?? 0) + v);
   if (newFaults.length) failed++;

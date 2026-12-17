@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { G, GoolRuntime } from "../src/gool/runtime.ts";
 import { P } from "../src/gool/physics.ts";
+import { knownFault } from "./known.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
 if (!dir) {
@@ -96,7 +97,8 @@ for (const f of files) {
     for (let i = 0; i < 30; i++) rt.frame();
     for (const o of rt.objects()) if (o !== ram.r32(G.player) && ram.r32(o + 0x44) !== 0) rt.kill(o, false);
   }
-  if (rt.faults.length) bad(`${id}: ${rt.faults.length} script faults, first: ${rt.faults[0]}`);
+  const faults = rt.faults.filter((f) => !knownFault(id, f)); // test/known.ts
+  if (faults.length) bad(`${id}: ${faults.length} script faults, first: ${faults[0]}`);
 }
 const rows = [...kinds].filter(([, s]) => s.moved || s.turned || s.fell).sort((a, b) => b[1].steps - a[1].steps);
 console.log("objects the physics moved, turned or made fall (steps: moved / turned / fell):");

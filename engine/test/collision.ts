@@ -14,6 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { G, GoolRuntime } from "../src/gool/runtime.ts";
+import { knownFault } from "./known.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
 if (!dir) {
@@ -38,13 +39,6 @@ const bad = (what: string) => {
   if (problems <= 40) console.log("PROBLEM " + what);
 };
 const missing = new Map<string, number>();
-/**
- * Script faults that are known and not from world collision. Level 03 (Tiny): Taz3C's event 3 handler (@182) picks a
- * random platform (entities 100-108, TazOC) until it finds one in state 1 (state flag 8); event 3 comes while the
- * platforms are still rising in state 4, so the loop never ends. Who sends event 3 there depends on object-to-object
- * collision (opcode 0x43, object touch registration), which is not ported.
- */
-const KNOWN: Record<string, RegExp> = { "03": /runaway GOOL loop .*Taz3C @18[5-9a-f]/ };
 for (const f of files) {
   const id = /S0*([0-9A-F]+)\.NSF$/i.exec(f)![1].toUpperCase().padStart(2, "0");
   if (wanted.length && !wanted.map((w) => w.toUpperCase()).includes(id)) continue;
@@ -102,7 +96,7 @@ for (const f of files) {
     if (d > maxDist) maxDist = d;
   }
   if (name === "WillC" && !landed && column) bad(`${id}: Crash never landed`);
-  const faults = rt.faults.filter((f) => !KNOWN[id]?.test(String(f)));
+  const faults = rt.faults.filter((f) => !knownFault(id, f));
   if (faults.length) bad(`${id}: ${faults.length} script faults, first: ${faults[0]}`);
   if (faults.length < rt.faults.length) console.log(`${id}: known script fault, not from collision: ${rt.faults[0]}`);
   for (const [k, v] of rt.missing) missing.set(k, (missing.get(k) ?? 0) + v);

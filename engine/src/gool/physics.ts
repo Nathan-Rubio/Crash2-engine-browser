@@ -3,8 +3,7 @@
 // helpers (8001E3DC, 8001E544), the animation frame and player box (8001A4A4, 8001A90C), the rotation helpers
 // (8001E780 / 8001E8E4, 8001EAD8) and the pad routine's D-pad part (800158E0). World collision is collision.ts.
 // The drawing matrices: gool_object_transform (8001AA80) with the matrix builders of the table at 8005B650.
-// Not ported yet (counted, as the runtime counts its other stubs): registering objects that can be touched
-// (FUN_8002C324); the analog stick.
+// Not ported yet (counted, as the runtime counts its other stubs): the analog stick.
 import type { GoolRuntime } from "./runtime.ts";
 import { WorldCollision } from "./collision.ts";
 
@@ -319,8 +318,13 @@ export class ObjectPhysics {
       w(0x88, vy < -0x2ee000 ? -0x2ee000 : vy);
     }
     if (r(0xac) & 0x10 && player && !this.far(obj, obj + 0x60, player + 0x60, 0x7d000, 0xaf000, 0x7d000)) {
-      // FUN_8002C324: registers the object (each model part) for touching the player this frame: not ported yet
-      rt.count("object touch registration (FUN_8002C324)");
+      // FUN_8002C324: the object's boxes go on the solid list for this frame: every box of its model frame, or one
+      // around its position when its animation is not a model one
+      const anim = r(0xe8);
+      if (anim && ram.u8at(anim) === 1) {
+        const n = ram.r32(ram.r32(r(8) + 0x20) + 0xc);
+        for (let i = 0; i < n; i++) rt.solids.register(obj, i);
+      } else rt.solids.register(obj, -1);
     }
   }
 

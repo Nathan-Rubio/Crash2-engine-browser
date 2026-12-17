@@ -15,6 +15,7 @@ import { entryName, loadNsf } from "../src/nsf.ts";
 import { decodeModelFrame, modelHeader } from "../src/objmodel.ts";
 import { buildModelMesh, objectDraws } from "../src/objmesh.ts";
 import { Player, PAD } from "../src/player.ts";
+import { knownFault } from "./known.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
 if (!dir) {
@@ -123,7 +124,8 @@ for (const f of files) {
   if (crash) levelsWithCrash++;
   else if (animated) bad(`${id}: the player object (${entryName(rt.entryOf(player.object))}) has an animation but was never drawn`);
   for (const [k, v] of rt.missing) if (k.startsWith("gool_object_transform")) missing.set(k, (missing.get(k) ?? 0) + v);
-  if (rt.faults.length && !(id === "03" && rt.faults.every((x) => /Taz3C @18[5-9a-f]/.test(x)))) bad(`${id}: script faults: ${rt.faults[0]}`);
+  const faults = rt.faults.filter((f) => !knownFault(id, f)); // test/known.ts
+  if (faults.length) bad(`${id}: script faults: ${faults[0]}`);
   const who = entryName(rt.entryOf(player.object));
   console.log(`${id}: ${drawn} object draws in 300 frames (player ${who} ${crash}${animated ? "" : ", no animation"}), ${built.size} frames built, ${[...kinds].join(", ")}`);
 }

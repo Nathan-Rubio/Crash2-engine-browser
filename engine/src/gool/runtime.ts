@@ -11,6 +11,7 @@ import { NULL_EID, entryName, type Nsf } from "../nsf.ts";
 import { headerOffset, expectedSize } from "../nsd.ts";
 import { Ram, SCRATCHPAD } from "../ram.ts";
 import { ObjectPhysics } from "./physics.ts";
+import { SolidObjects, pointInBox, boxesOverlap } from "./solids.ts";
 import { R3000, R, NativeFault } from "./r3000.ts";
 
 // ---- addresses in SCUS_941.54 ----
@@ -75,6 +76,8 @@ export class GoolRuntime {
   steps = 0;
   /** gool_object_effect, gool_object_physics and the pad (physics.ts). */
   readonly physics: ObjectPhysics;
+  /** The solid object list (FUN_8002C324 and its readers). */
+  readonly solids: SolidObjects;
   /**
    * The objects gool_object_update handed to gool_object_render (8001ABF8) this frame, in update order: the
    * renderer draws them from their data blocks (matrix, frame, model) as the game's draw records do.
@@ -108,6 +111,7 @@ export class GoolRuntime {
     ram.w32(0x80062acc | 0, 1);
     ram.w32(0x80062adc | 0, 3);
     this.physics = new ObjectPhysics(this);
+    this.solids = new SolidObjects(this, this.physics);
   }
 
   count(name: string, n = 1): void {
@@ -799,9 +803,57 @@ export class GoolRuntime {
   private eventStep(obj: number, rec: number): void {
     const ram = this.ram;
     const kind = ram.r32(rec + 12);
-    if (kind !== 0) {
-      this.count(`event selector ${kind} (collision test, FUN_8002C324)`);
-      return;
+    const sender = ram.r32(rec);
+    const solids = this.solids;
+    const category = () => solids.category(obj);
+    // the selectors register the boxes for the test (part 0 of a model, else around the position; FUN_8002C324) and
+    // take them off the solid list again (FUN_8002CA1C). The box at +8 is used, also for turned (kind 1) boxes.
+    switch (kind) {
+      case 3: // enemies and category 0x400 only, then as 2
+      case 2: {
+        // the object's position inside the sender's box
+        if (kind === 3 && category() !== 0x300 && category() !== 0x400) return;
+        const e = solids.register(sender, -2);
+        if (!e) return;
+        const hit = pointInBox([0x60, 0x64, 0x68].map((o) => ram.r32(obj + o)), solids.box8(e));
+        solids.pop();
+        if (!hit) return;
+        break;
+      }
+      case 4: // enemies and category 0x400 only, then as 1
+      case 1: {
+        // the object's box overlaps the sender's
+        if (kind === 4 && category() !== 0x300 && category() !== 0x400) return;
+        const a = solids.register(obj, -2);
+        const b = solids.register(sender, -2);
+        if (!a) return;
+        let hit = false;
+        // a sender without a box: the game tests against whatever is at address 8 (kernel memory)
+        if (!b) this.count("event selector 1/4: the sender has no box (the game reads address 8)");
+        else hit = boxesOverlap(solids.box8(a), solids.box8(b));
+        solids.pop();
+        solids.pop();
+        if (!hit) return;
+        break;
+      }
+      case 5: {
+        // enemies and category 0x400 whose box overlaps the box of half-sizes +0x90..+0x98 around the sender; from
+        // the fourth object reached on, only every fifth one is sent the event
+        if (category() !== 0x300 && category() !== 0x400) return;
+        const a = solids.register(obj, -2);
+        if (!a) return;
+        const r = (o: number) => ram.r32(sender + o);
+        const box = [r(0x60) - r(0x90), r(0x64) - r(0x94), r(0x68) - r(0x98), r(0x90) + r(0x60), r(0x94) + r(0x64), r(0x98) + r(0x68)];
+        const hit = boxesOverlap(solids.box8(a), box);
+        solids.pop();
+        if (!hit) return;
+        const n = ram.r32(rec + 16);
+        if (n > 2 && n !== Math.trunc(n / 5) * 5) {
+          ram.w32(rec + 16, n + 1);
+          return;
+        }
+        break;
+      }
     }
     ram.w32(rec + 16, ram.r32(rec + 16) + 1);
     this.sendEvent(ram.r32(rec), obj, ram.r32(rec + 4), ram.r32(rec + 8), ram.r32(rec + 20));
@@ -848,6 +900,7 @@ export class GoolRuntime {
     ram.w32(SP.globals, G.globals);
     for (let i = 0; i < 0x4f; i++) ram.w32(SP.tableCopy + 4 * i, ram.r32(G.opcodeTable + 4 * i));
     ram.w32(SP.table, SP.tableCopy);
+    this.solids.reset(); // gool_frame_reset? 8002CA98
     this.drawn = [];
     if (!ram.r32(G.player)) return;
     for (let i = 0; i < 8; i++) {
@@ -1839,10 +1892,18 @@ export class GoolRuntime {
         this.count("misc 13: nearest object (FUN_80018E68)");
         this.pushC(obj, 0);
         break;
-      case 14:
-        this.count("misc 14: collision test (FUN_8002C324)");
-        this.pushC(obj, 0);
+      case 14: {
+        // the point p inside the linked object's box (part 0 of its model, else around its position)
+        const l = link();
+        const e = (l & 0xff800003) === (0x80000000 | 0) ? this.solids.register(l, -2) : 0;
+        if (!e) {
+          this.pushC(obj, 0);
+          break;
+        }
+        this.pushC(obj, pointInBox([0, 4, 8].map((o) => ram.r32(p + o)), this.solids.box8(e)) ? 1 : 0);
+        this.solids.pop();
         break;
+      }
       case 15:
         this.count(`misc 15 kind ${(w >>> 15) & 0x1f} (FUN_8003670C)`);
         ram.w32(obj + 0xd4, 0);
