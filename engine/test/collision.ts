@@ -75,8 +75,9 @@ for (const f of files) {
   const near = [start];
   const h = ram.r32(start + 0x10);
   for (let i = 0; i < Math.min(8, ram.r32(h + 0x190)); i++) {
-    const z = rt.resolve(h + 0x194 + 4 * i);
-    if (z < -0xff && !near.includes(z)) near.push(z);
+    const r = rt.resolve(h + 0x194 + 4 * i);
+    const z = r < -0xff ? rt.zone(ram.r32(r + 4)) : 0;
+    if (z && !near.includes(z)) near.push(z);
   }
   for (const z of near) for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
   const column = hasCells(nsf, ram.r32(player + 0x60), ram.r32(player + 0x68));

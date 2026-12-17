@@ -39,8 +39,12 @@ and the pad's D-pad part. Particles fly, boxes fall to their floors, enemies tur
 World collision ported (section "World collision"; `engine/src/gool/collision.ts`, checked on every level by
 `engine/test/collision.ts`): Crash lands, runs, jumps, slides on ice and is stopped by walls. The developer page runs
 Crash himself (`engine/src/player.ts`): arrows/WASD and Space move him, the game camera follows him, the pad steers
-relative to the camera path's yaw (80060914). He is drawn as a white box.
-Next: drawing objects; the solid objects (touch registration 8002C324: crates to stand on, object walls) and
+relative to the camera path's yaw (80060914).
+Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `objmesh.ts`, checked on every SVTX
+frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
+the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
+vertex colours, flash colour and one-sided faces. Render mode 1 only; sprites and text not yet.
+Next: the solid objects (touch registration 8002C324: crates to stand on, object walls) and
 object-to-object collision (opcode 0x43); the entity spawn queue (8001A23C); fog and the zone render modes; camera
 modes 4, 8, 10 and the special follow modes.
 
@@ -101,6 +105,15 @@ modes 4, 8, 10 and the special follow modes.
 | 8002A554 / 8002D6E4 / 8002E884 | collide_object_floors / collide_object_walls / collide_path_grid_slide? | not ported |
 | 8001E5FC | value_approach | a toward b by a step |
 | 8001A23C | entity_spawn_queue_run | the spawn/kill queue (80063020, count 8005F3B8): 0x13C spawns from the current zone's first 8 neighbours, 0x13B kills |
+| 8001AA80 | gool_object_transform | an object's model matrix and scale into its data block, by draw kind (table 8005B650) |
+| 8004400C / 80044178 / 8004427C / 80044334 | mat_build_zx / mat_build_yxy / mat_build_yxz / mat_build_zxy | the matrix builders (asm; see "Object models and drawing") |
+| 8004408C | mat_apply_scale | (object scale × model scale) >>> 12 on the matrix columns (asm, commented in Ghidra) |
+| 8001ABF8 | gool_object_render | queues a model record on g_nextFrame+0x2088 |
+| 8003DB94 | object_draw_queue_flush | per record: transform (record[1]), prep and draw (record[2], [3]) |
+| 8003DD14 | svtx_vertices_decode | asm: an SVTX frame's vertices (packed or bit-compressed) into the scratch cache |
+| 8003E360 / 8003EF24 | model_draw_frame / model_draw_between | render mode 1 (same frame / in-between frame) (asm, commented in Ghidra) |
+| 8003EBC4 | model_tri_emit_default | emitter kind 0: NCLIP, colours, flash (DPCT), GPU 0x30/0x34/0x36 (asm, commented in Ghidra) |
+| 80043554 | model_flash_setup | kind 0 setup: IR0 = flash amount, far colour = flash colour << 4 (asm, commented in Ghidra) |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
 ## Sources
@@ -726,6 +739,82 @@ What the engine does (and does not do yet):
 - The game timer was wrongly 8005F180 in `runtime.ts` before 2026-12-15: that is g_paused. g_gameTimer is 80060944
   (+1 per frame in frame_end, 800164AC).
 
+## Object models and drawing (checked 2026-12-16 in Ghidra; `engine/src/objmodel.ts`, `objmesh.ts`, every SVTX frame and every level's draws by `engine/test/objects.ts`)
+
+**Which objects draw.** gool_object_update's draw half (8001CA0C-8001CBE4) runs gool_object_transform (8001AA80) and,
+when the object passes its gate, gool_object_render (8001ABF8). The gate (`runtime.ts` drawable): an animation
+(obj+0xE8), draw kind (u8 obj+0x120) not 1, obj+0xAC bit 0x100 clear, g_updateMask & 4; then by category: 0x100 needs
+mask 0x10 and (odd timer, paused, or obj+0x108 != 4); 0x200 mask 0x200; 0x300/0x500/0x600 mask 0x40; 0x400/0x900 mask
+0x800; obj+0xAC & 0x2000000 or category flag 0x20000 with mask 0x4000 draws anyway; an object that did not run this
+frame draws only with mask 0x8000000 or obj+0x100 & 0x100000. Only animation kind 1 (SVTX models) is drawn by the
+engine; kinds 2, 4, 5 (sprites, text, ...) are not yet.
+
+**The matrix** (gool_object_transform 8001AA80). The builder comes from table 8005B650 by draw kind (obj+0x120; a
+kind with 8005B690[kind] == 0 takes the default, 80062AE4 = 3 for models, 80062AE0 = 4 for sprites, set by the zone
+setup FUN_80020A24). Rotation r = obj+0x6C.., sin/cos from 80043270 (table 8005BCB0):
+- 8004400C (kind 2): Rz(r.z)·Rx(r.x)
+- 80044178 (kinds 3, 8-10, 15): Ry(r.z)·Rx(r.x)·Ry(r.y − r.z)
+- 8004427C (kinds 4-7, 11, 12): Ry(r.y)·Rx(r.x)·Rz(r.z)
+- 80044334 (kinds 13, 14): Rz(r.z)·Rx(r.x)·Ry(r.y)
+with Ry = [[c,0,s],[0,1,0],[−s,0,c]], Rx = [[1,0,0],[0,c,−s],[0,s,c]], Rz = [[c,s,0],[−s,c,0],[0,0,1]].
+Scale (8004408C): s[i] = (obj scale[i] × TGEO header scale[i]) >>> 12 (unsigned), stored at data+0x14..0x1C, the
+columns multiplied in the GTE's packed form (the high halves leak into m12/m23 as on the hardware); skipped when all
+three are 0x1000. The packed matrix goes to data+0..0x10. At draw time (8003DB94, record[1] from 8005B690, kind 3 =
+80044410) the GTE gets R = camera·object and TR = camera·((obj.pos >> 8) − camera pos) >> 12.
+
+**Draw records** (gool_object_render 8001ABF8, on g_nextFrame+0x2088): [1] transform, [2]/[3] prep/draw by render
+mode (obj+0x121, else 80062ACC = 1): table 8005B75C, and 8005B708 (same frame) or 8005B70C (between frames); [4]
+object, [5] data block, [7] visibility test (80041D14 projects the 8 box corners; 80041E50 = always), [8]/[9] kind
+setup / emitter (8005B6D0 / 8005B6EC by obj+0x122), [10]/[11] frame / next frame, [0xC..0xF] TGEO items 1-4,
+[0x18] item 5 when there are 6 items, [0x10] flash amount obj+0x26 (bit 31 set when scale.x < 0, which turns the
+face test over), [0x11] flash colour obj+0x3A/3C/3E.
+Render modes seen on the disc: 1 (8003E360 / 8003F410; 116,399 draws in the test), 19 (8003E118 / 8003F1C8, per
+polygon emitter 800454A4), 12 (80040168 / 800417B0), 8 (8003E128), 6 (8003FF14 / 80040FC4). Emitter kinds: 0 =
+8003EBC4; 1-5 = 80040B44, 8003FB84, 80041B80, 8004075C, 80040948. **Only mode 1 with emitter 0 is ported**; the
+others are drawn the same way for now (the test counts them).
+
+**TGEO (model) entries:** item 0 header: +0/4/8 scale, +0xC..0x28 up to 8 TPAG EIDs (page count +0x40; patched by
+texture_records_patch through FUN_800171E8), +0x2C polygon command words, +0x34 texture records, +0x38 vertices,
++0x3C colours, +0x48 animation words (probably). Item 1 polygon commands, item 2 colours (u32 RGB), item 3 texture
+records (12 bytes, as WGEO's; a command names record + 1), item 4 animation words (never level-of-detail or chained in
+models), item 5 the bit-width table of compressed frames.
+
+**SVTX frames** (one per item of an animation entry): s16 x, y, z offsets; +8 vertex count (sometimes more than the
+commands read; the rest are never drawn); +0xC collision box count; +0x10 TGEO EID; +0x14 header size, where the
+vertices start; 0x28-byte collision boxes from +0x18. Vertices (svtx_vertices_decode 8003DD14): packed, 3 bytes x, z,
+y; or compressed: per vertex a width word w, x with ((w >> 6) & 7) + 1 bits and delta (w >> 25) << 1, y with ((w >> 3)
+& 7) + 1 bits and delta (w << 7) >> 24, z with (w & 7) + 1 bits and delta (w << 15) >> 24, read MSB first and signed
+from little-endian words; 8 bits stand alone, fewer are added to the delta and the previous byte. The byte word x | z
+<< 8 | y << 16 becomes xy = (((word << 2) & 0x03FC03FC) + offset word 0) & 0xFFFEFFFF, z = (((word << 2) >> 8) & 0x3FC)
++ offset word 1. Between frames (8003EF24): the two frames' bytes summed and shifted one less, with the averaged
+offsets (8004370C).
+
+**Polygon commands** (model_draw_frame 8003E360): word 0 = n, colours 0..n go to the colour cache (+320). Then per
+word: 0xFFFFFFFF ends; (cmd >>> 16) == 0 is a colour command (c1 from bits 9-15, c2 from bits 2-8, each from the
+cache when bit 0 / bit 1 is set); bit 31 starts a strip (that word and the next two make the first triangle), bit 30
+is a fan; bits 16-23 the vertex cache slot, bit 26 = take the vertex from the cache; bits 9-15 the colour index
+(bit 27 = from the cache); bits 0-7 texture record + 1 (0 = untextured), bit 8 = through an animation word (WGEO's
+rule); bit 24 = no flash; bit 28 = one-sided; bit 29 = winding swapped. Emitter 0 (8003EBC4) drops a one-sided
+polygon whose NCLIP says it faces away, darkens toward the flash colour by DPCT when the amount is nonzero and bit 24
+is clear (setup 80043554: IR0 = obj+0x26, far colour = colour bytes << 4), and sends GPU 0x30 (untextured), 0x34, or
+0x36 when the record's blend bits are not 3.
+
+**In the engine:** `objmodel.ts` decodes a frame (or an in-between frame) into triangles in model units;
+`objmesh.ts` finds what the runtime queued this frame (`objectDraws`), builds the mesh once per frame/model and
+keeps up to 600 (`worldview.ts`), with the world's vertex format and shader (uModel, uFlash, uFlip). After bit 29 the
+front side of a one-sided polygon comes out clockwise in GL, so the shader drops GL's front-facing side (the first
+version had it the other way round and drew every crate inside out). The camera's position and angles go to
+g_cameraPos / g_cameraRot (800607F4 / 80060800) each frame, as camera_setup_matrices (80017BC4) has them.
+
+**Found on the way:** entities of the start zone's neighbours must point back at their zone (+4 of each property
+list), as `GoolRuntime.zone()` does: before 2026-12-16 the page and the collision test took those zones straight from
+`resolve()`, so entity_path_eval found no zone origin and their objects (fireflies, the warp-in gate) started near
+(0, 0, 0). With that fixed, the level start plays Crash's warp-in.
+
+**Not yet:** render modes other than 1 and emitters other than 0 (water, glows and the like), the box screen test
+80041D14 (everything queued is drawn), sprites and text (animation kinds 2, 4, 5), and the zone render setups other
+than FUN_80020A24 (FUN_800214D0 sets 8 / 0xC).
+
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 
 - **NSF:** same 64 KB chunks as Crash 1 (0x1234 plain, 0x1235 compressed; the Crash 1 decompressor reads them all).
@@ -816,5 +905,6 @@ From community knowledge, to check one by one:
 2. Make the engine list Crash 2's entries per level (types, counts) and confirm the NSD/level header layout.
 3. Draw a level's world geometry with textures in the free camera. Done 2026-12-15.
 3b. Zones and the game camera, with a stand-in for Crash. Done 2026-12-15.
+3c. Object physics, world collision, Crash on the developer page, object drawing. Done 2026-12-16.
 4. Zones, camera paths, entities; then objects with GOOL; then Crash himself, collision, the camera, sound.
 5. Warp room, saving, the game page for Crash 2. Then the same steps for Crash 3.

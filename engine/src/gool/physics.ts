@@ -2,8 +2,9 @@
 // gool_object_effect (8001BFDC), gool_object_physics (8001D63C) with the player's steering (8001D2C4), the turning
 // helpers (8001E3DC, 8001E544), the animation frame and player box (8001A4A4, 8001A90C), the rotation helpers
 // (8001E780 / 8001E8E4, 8001EAD8) and the pad routine's D-pad part (800158E0). World collision is collision.ts.
+// The drawing matrices: gool_object_transform (8001AA80) with the matrix builders of the table at 8005B650.
 // Not ported yet (counted, as the runtime counts its other stubs): registering objects that can be touched
-// (FUN_8002C324); the drawing matrices (gool_object_transform 8001AA80); the analog stick.
+// (FUN_8002C324); the analog stick.
 import type { GoolRuntime } from "./runtime.ts";
 import { WorldCollision } from "./collision.ts";
 
@@ -23,6 +24,11 @@ export const P = {
   pad0Angle: 0x8006cd64 | 0,
   pad1Held: 0x8006cd6c | 0,
   demoMode: 0x8006cd14 | 0,
+  matrixBuilders: 0x8005b650 | 0, // object matrix builder by draw kind (obj+0x120)
+  drawFunctions: 0x8005b690 | 0, // the draw record's transform function by draw kind (0 = use the zone default)
+  defaultSpriteKind: 0x80062ae0 | 0, // zone render defaults (FUN_80020A24 sets 4 / 3; FUN_800214D0's set 0xC / 8)
+  defaultModelKind: 0x80062ae4 | 0,
+  defaultRenderMode: 0x80062acc | 0, // model render mode when obj+0x121 is 0 (FUN_80020A24: 1)
 };
 const PAD_SIZE = 0x4c;
 // pad record fields (from 80069920): pressed 80069944, held 48, previous held 4C, previous pressed 50, held two
@@ -251,7 +257,7 @@ export class ObjectPhysics {
     if (r(0xac) & 0x80000) w(0x70, this.turnSigned(r(0x70), r(0x94), r(0x90), obj));
     if (r(0xac) & 0x2000) w(0x6c, this.turn(r(0x6c), r(0x98), r(0x124), 0));
     this.frameModel(obj);
-    rt.count("gool_object_transform (8001AA80, drawing matrices)");
+    this.transform(obj);
     const entry = r(0xc);
     if (ram.r32(ram.r32(entry + 0x10)) !== 5) w(0x58, 0);
     if (r(0xac) & 0x40) {
@@ -510,6 +516,77 @@ export class ObjectPhysics {
       ram.w32(data + 0x30 + 4 * a, Math.imul((f(0x1c + 4 * a) + f(0x28 + 4 * a)) >> 8, s[a]) >> 4);
       ram.w32(data + 0x3c + 4 * a, Math.imul((f(0x1c + 4 * a) + f(0x34 + 4 * a)) >> 8, s[a]) >> 4);
     }
+  }
+
+  /**
+   * gool_object_transform (8001AA80): the object's matrix, built into its data block by the builder the draw kind
+   * (obj+0x120, else the zone default 80062AE4 for models / 80062AE0 for sprites) names in the table at 8005B650:
+   * data +0..+0x10 the 3x3 matrix packed as the GTE holds it (m11 | m12 << 16, m13 | m21 << 16, m22 | m23 << 16,
+   * m31 | m32 << 16, m33), +0x14..+0x1C the scale (object scale times the model's, >> 12). The draw record's
+   * transform function (table 8005B690) is the renderer's. Sprites (animation kinds 2 and 5) are built with no
+   * model scale; their size shift (|scale.x| / 0x6A8F) is not kept here.
+   */
+  transform(obj: number): void {
+    const rt = this.rt;
+    const ram = rt.ram;
+    const anim = ram.r32(obj + 0xe8);
+    if (!anim) return;
+    const kind = ram.u8at(anim);
+    if (kind !== 1 && kind !== 2 && kind !== 5) return;
+    const data = ram.r32(obj + 8);
+    const builders = P.matrixBuilders;
+    let draw = ram.u8at(obj + 0x120);
+    if (!ram.r32(P.drawFunctions + 4 * draw)) draw = ram.r32(kind === 1 ? P.defaultModelKind : P.defaultSpriteKind);
+    const builder = ram.r32(builders + 4 * draw) >>> 0;
+    const header = kind === 1 ? ram.r32(ram.r32(data + 0x28) + 0x10) : 0;
+    const r = [ram.r32(obj + 0x6c), ram.r32(obj + 0x70), ram.r32(obj + 0x74)];
+    // 80043270: cos and sin of a 12-bit angle from the quarter-wave table
+    const ry = (a: number) => { const s = rt.sin(a), c = rt.cos(a); return [[c, 0, s], [0, 0x1000, 0], [-s, 0, c]]; };
+    const rx = (a: number) => { const s = rt.sin(a), c = rt.cos(a); return [[0x1000, 0, 0], [0, c, -s], [0, s, c]]; };
+    const rz = (a: number) => { const s = rt.sin(a), c = rt.cos(a); return [[c, s, 0], [-s, c, 0], [0, 0, 0x1000]]; };
+    const mul = ObjectPhysics.mul;
+    let m: number[][];
+    switch (builder) {
+      case 0x8004400c: // Rz(r.z) · Rx(r.x)
+        m = rz(r[2]);
+        if (r[0]) m = mul(m, rx(r[0]));
+        break;
+      case 0x80044178: // Ry(r.z) · Rx(r.x) · Ry(r.y − r.z)
+        m = ry(r[2]);
+        if (r[0]) m = mul(m, rx(r[0]));
+        if (r[1] - r[2]) m = mul(m, ry(r[1] - r[2]));
+        break;
+      case 0x8004427c: // Ry(r.y) · Rx(r.x) · Rz(r.z)
+        m = ry(r[1]);
+        if (r[0]) m = mul(m, rx(r[0]));
+        if (r[2]) m = mul(m, rz(r[2]));
+        break;
+      case 0x80044334: // Rz(r.z) · Rx(r.x) · Ry(r.y)
+        m = rz(r[2]);
+        if (r[0]) m = mul(m, rx(r[0]));
+        if (r[1]) m = mul(m, ry(r[1]));
+        break;
+      default:
+        rt.count(`gool_object_transform: matrix builder ${builder.toString(16)} (draw kind ${draw})`);
+        return;
+    }
+    // 8004408C: the scale, an unsigned product >> 12 (so a mirrored object's word keeps high bits, which reach m12
+    // and m23 through the packed matrix the diagonal is multiplied in as)
+    const s = [0, 1, 2].map((a) => {
+      const v = ram.r32(obj + 0x78 + 4 * a);
+      return header ? Math.imul(ram.r32(header + 4 * a), v) >>> 12 : v >>> 0;
+    });
+    for (let a = 0; a < 3; a++) ram.w32(data + 0x14 + 4 * a, s[a]);
+    if ((s[0] | s[1] | s[2]) !== 0x1000) {
+      const lo = (v: number) => (v << 16) >> 16, hi = (v: number) => v >> 16;
+      m = mul(m, [[lo(s[0]), hi(s[0]), 0], [0, lo(s[1]), hi(s[1])], [0, 0, lo(s[2])]]);
+    }
+    const pack = (a: number, b: number) => ((a & 0xffff) | (b << 16)) | 0;
+    ram.w32(data, pack(m[0][0], m[0][1]));
+    ram.w32(data + 4, pack(m[0][2], m[1][0]));
+    ram.w32(data + 8, pack(m[1][1], m[1][2]));
+    ram.w32(data + 12, pack(m[2][0], m[2][1]));
+    ram.w32(data + 16, m[2][2]);
   }
 
   // ---- rotations ----

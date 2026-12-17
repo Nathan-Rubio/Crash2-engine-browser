@@ -157,6 +157,7 @@ function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
 function showWorld(nsf: Nsf, nsd: Uint8Array): string {
   if (!view) {
     view = new WorldView($<HTMLCanvasElement>("view"));
+    view.objectsShown = $<HTMLInputElement>("objects").checked;
     view.onModeChange = () => {
       cameraChoice = view!.cameraMode;
       setCamera(cameraChoice);
@@ -190,7 +191,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
     player = new Player(nsf, nsd, program);
     if (!player.alive) player = null;
   }
-  view.load({ worlds, pages, start, camera, player });
+  view.load({ worlds, pages, start, camera, player, layers });
   view.textured = $<HTMLInputElement>("textured").checked;
   setCamera(camera ? cameraChoice : "free");
   return `${worlds.size - skies} worlds and ${skies} sky domes, ${polygons} polygons` +
@@ -408,5 +409,9 @@ setInterval(() => {
   const info = view?.playerInfo() ?? "";
   crashLine.textContent = info ? ` · ${info}` : "";
 }, 250);
-// Not in the Crash 2 view yet: the zone effects and the objects
-for (const id of ["effects", "objects"]) $<HTMLInputElement>(id).disabled = true;
+// Not in the Crash 2 view yet: the zone effects
+$<HTMLInputElement>("effects").disabled = true;
+// the objects the GOOL runtime draws (models; needs the program file)
+$<HTMLInputElement>("objects").addEventListener("change", (e) => {
+  if (view) view.objectsShown = (e.target as HTMLInputElement).checked;
+});

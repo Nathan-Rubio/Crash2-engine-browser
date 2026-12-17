@@ -1,11 +1,14 @@
 // Crash himself on the developer page: the level's GOOL runtime (gool/runtime.ts) with the player spawned from his
 // entity and the entities of his starting zone, stepped once per game frame with the pad held from the keyboard. Each
 // frame the game camera's zone becomes g_currentZone (800608CC: the camera keeps it in the game, and collision works
-// from its neighbours) and its path yaw becomes 80060914 (the pad steers relative to it), as main_loop has them.
+// from its neighbours), its path yaw becomes 80060914 (the pad steers relative to it), and its position and angles
+// g_cameraPos / g_cameraRot, as main_loop has them.
+// The objects the runtime queued for drawing each frame come out of draws() (objmesh.ts) for the view.
 // Not done yet: the spawn queue (8001A23C: entities spawn and go as zones come near; here only the start zone and its
-// neighbours spawn, once), drawing objects (the view shows a box where Crash is).
+// neighbours spawn, once).
 import type { Nsf } from "./nsf.ts";
 import { G, GoolRuntime } from "./gool/runtime.ts";
+import { objectDraws, type ObjectDraw } from "./objmesh.ts";
 
 /** The pad's held-word bits (pad_update 800158E0). */
 export const PAD = {
@@ -61,8 +64,10 @@ export class Player {
     const near = [start];
     const h = ram.r32(start + 0x10);
     for (let i = 0; i < Math.min(8, ram.r32(h + 0x190)); i++) {
-      const z = rt.resolve(h + 0x194 + 4 * i);
-      if (z < -0xff && !near.includes(z)) near.push(z);
+      const r = rt.resolve(h + 0x194 + 4 * i);
+      // through zone() so the entities point back at their zone (entity_path_eval reads the origin from it)
+      const z = r < -0xff ? this.zone(ram.r32(r + 4)) : 0;
+      if (z && !near.includes(z)) near.push(z);
     }
     for (const z of near) for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
   }
@@ -77,13 +82,36 @@ export class Player {
   }
 
   /** One game frame: the pad, the camera's zone and yaw, then every object (gool_update_all). */
-  frame(held: number, zoneEid: number | null, steerYaw: number): void {
+  frame(held: number, zoneEid: number | null, steerYaw: number, camera: { position: number[]; rotation: number[] } | null = null): void {
     if (!this.obj) return;
     const rt = this.rt;
     if (zoneEid !== null) rt.ram.w32(G.currentZone, this.zone(zoneEid));
     rt.ram.w32(0x80060914 | 0, steerYaw);
+    if (camera) {
+      // camera_setup_matrices (80017BC4): g_cameraPos (800607F4, x.8) and g_cameraRot (80060800); objects that sit
+      // in front of the camera (the HUD counters, the warp-in light) place themselves from these
+      for (let a = 0; a < 3; a++) {
+        rt.ram.w32((0x800607f4 | 0) + 4 * a, camera.position[a]);
+        rt.ram.w32((0x80060800 | 0) + 4 * a, camera.rotation[a]);
+      }
+    }
     rt.physics.setPad(held);
     rt.frame();
+  }
+
+  /** The level's GOOL runtime (for the tests). */
+  get runtime(): GoolRuntime {
+    return this.rt;
+  }
+
+  /** Crash's object (0 without one). */
+  get object(): number {
+    return this.obj;
+  }
+
+  /** The model objects the last frame drew (gool_object_render's records), with their matrices and frames. */
+  draws(): ObjectDraw[] {
+    return objectDraws(this.rt.ram, this.nsf, this.rt.drawn);
   }
 
   /** Crash's position (x.8) and his box from the animation frame (data block +0x30..+0x44, relative). */

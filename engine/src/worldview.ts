@@ -13,6 +13,7 @@ import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player } from "./player.ts";
+import { objectMesh } from "./objmesh.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
@@ -33,7 +34,10 @@ uniform mat4 uMatrix;
 uniform usampler2D uTable;
 uniform uint uTimer;
 uniform int uLodShift[32];
+uniform bool uModel;   // an object model (objmesh.ts): aTexture bit 30 = no flash colour, bit 31 = one-sided
+uniform vec4 uFlash;   // the object's flash colour (0-1) and how far toward it (DPCT by obj+0x26, 80043554)
 out vec3 vColor;
+flat out uint vOneSided;
 out vec2 vUv;
 flat out uvec4 vTexture; // page layer + 1 (0 = untextured), colour mode | column << 2, CLUT x, CLUT row
 flat out int vBlend;     // 3 = opaque
@@ -43,9 +47,11 @@ uint word(uint i) { return texelFetch(uTable, ivec2(int(i & 1023u), int(i >> 10)
 void main() {
   gl_Position = uMatrix * vec4(aPosition, 1.0);
   vColor = aColor.rgb;
+  vOneSided = uModel ? aTexture >> 31 : 0u;
+  if (uModel && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
   uint texture = aTexture & 0xfffu;
   uint corner = (aTexture >> 12) & 3u;
-  uint base = aTexture >> 14;
+  uint base = uModel ? (aTexture >> 14) & 0xffffu : aTexture >> 14;
   vTexture = uvec4(0u);
   vBlend = 3;
   vUv = vec2(0.0);
@@ -89,7 +95,9 @@ precision highp usampler2DArray;
 uniform usampler2DArray uPages;
 uniform bool uTextured;
 uniform int uMode;     // -1: the solid pass; 0-2: the semi-transparent texels of polygons in that blend mode
+uniform bool uFlip;    // a mirrored object: the other winding is the front
 in vec3 vColor;
+flat in uint vOneSided;
 in vec2 vUv;
 flat in uvec4 vTexture;
 flat in int vBlend;
@@ -99,6 +107,10 @@ uint byteAt(int x, int y) { return texelFetch(uPages, ivec3(x & 511, y & 127, in
 uint halfAt(int x, int y) { return byteAt(2 * x, y) | (byteAt(2 * x + 1, y) << 8); }
 
 void main() {
+  // one-sided model polygons: drawn only from the front (the emitter's NCLIP test, 8003EBC4). After the model's
+  // vertex order (objmesh.ts) the front is clockwise in GL's terms, so GL's front-facing side is the one dropped;
+  // a mirrored object turns its winding over on screen, and so does the test.
+  if (vOneSided != 0u && gl_FrontFacing != uFlip) discard;
   bool semi = false;
   vec3 rgb = vColor;
   if (uTextured && vTexture.x != 0u) {
@@ -133,7 +145,12 @@ export interface WorldLevel {
   camera: GameCamera | null;
   /** Crash himself (the level's GOOL objects); null without the program file or a player entity: then a stand-in. */
   player: Player | null;
+  /** TPAG EID -> layer in `pages`, for object models. */
+  layers: Map<number, number>;
 }
+
+/** Object meshes kept between frames (one per frame, in-between frame and model), least recently used dropped. */
+const OBJECT_MESHES = 600;
 
 export type CameraMode = "game" | "orbit" | "free";
 export const CAMERA_MODES: CameraMode[] = ["game", "orbit", "free"];
@@ -170,6 +187,10 @@ export class WorldView {
   private readonly uniforms: Record<string, WebGLUniformLocation | null> = {};
   private pages: WebGLTexture | null = null;
   private worlds = new Map<number, Gpu & { sky: boolean }>();
+  private objectMeshes = new Map<string, Gpu>();
+  private layers = new Map<number, number>();
+  /** Draw the objects (models) the runtime queued this frame. */
+  objectsShown = true;
   private start: [number, number, number] = [0, 0, 0];
   private timer = 0;
   private pending = 0;
@@ -192,7 +213,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode"]) {
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -203,6 +224,9 @@ export class WorldView {
     const gl = this.gl;
     for (const w of this.worlds.values()) this.release(w);
     this.worlds.clear();
+    for (const m of this.objectMeshes.values()) this.release(m);
+    this.objectMeshes.clear();
+    this.layers = level.layers;
     gl.deleteTexture(this.pages);
     for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky });
     this.marker ??= this.upload(markerMesh());
@@ -369,7 +393,7 @@ export class WorldView {
       // main_loop's order: camera_update on Crash's last position, then gool_update_all (Crash moves)
       cam.update(this.target);
       if (this.player) {
-        this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw);
+        this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam);
         this.target.splice(0, 3, ...this.player.position());
       }
     }
@@ -449,6 +473,34 @@ export class WorldView {
     gl.depthMask(true);
   }
 
+  /** The models of the objects the runtime drew this frame; true if Crash was among them. */
+  private drawObjects(view: Float32Array): boolean {
+    const draws = this.player?.draws() ?? [];
+    if (!draws.length) return false;
+    const gl = this.gl;
+    const u = this.uniforms;
+    gl.uniform1i(u.uModel, 1);
+    let crash = false;
+    for (const d of draws) {
+      let mesh = this.objectMeshes.get(d.key);
+      if (mesh) this.objectMeshes.delete(d.key);
+      else mesh = this.upload(objectMesh(d, this.layers));
+      this.objectMeshes.set(d.key, mesh);
+      gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
+      gl.uniform1i(u.uFlip, Number(d.mirrored));
+      this.draw(mesh, mul4(view, d.matrix));
+      if (d.obj === this.player?.object) crash = true;
+    }
+    while (this.objectMeshes.size > OBJECT_MESHES) {
+      const [key, old] = this.objectMeshes.entries().next().value as [string, Gpu];
+      this.release(old);
+      this.objectMeshes.delete(key);
+    }
+    gl.uniform1i(u.uModel, 0);
+    gl.uniform1i(u.uFlip, 0);
+    return crash;
+  }
+
   private render(): void {
     const gl = this.gl;
     const c = this.canvas;
@@ -500,11 +552,25 @@ export class WorldView {
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
     const matrix = this.matrix(this.position);
     for (const world of shown) if (!world.sky) this.draw(world, matrix);
-    if (this.camera && this.cameraMode !== "free" && this.marker) {
+    const crash = this.objectsShown ? this.drawObjects(matrix) : false;
+    if (this.camera && this.cameraMode !== "free" && this.marker && !crash) {
       gl.uniform1i(u.uTextured, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
   }
+}
+
+/** Column-major 4x4 product a · b. */
+function mul4(a: Float32Array, b: Float32Array): Float32Array {
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += a[k * 4 + row] * b[col * 4 + k];
+      out[col * 4 + row] = v;
+    }
+  }
+  return out;
 }
 
 /** A white box, 100 units on a side, standing on its base: the stand-in for Crash, drawn untextured. */

@@ -75,6 +75,11 @@ export class GoolRuntime {
   steps = 0;
   /** gool_object_effect, gool_object_physics and the pad (physics.ts). */
   readonly physics: ObjectPhysics;
+  /**
+   * The objects gool_object_update handed to gool_object_render (8001ABF8) this frame, in update order: the
+   * renderer draws them from their data blocks (matrix, frame, model) as the game's draw records do.
+   */
+  drawn: number[] = [];
   private readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -96,6 +101,12 @@ export class GoolRuntime {
     ram.w32(G.levelHeader, header);
     this.initObjects();
     ram.w32(G.updateMask, -1); // every update and draw class on; the game sets this per game mode
+    // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
+    // other zone setups, FUN_800214D0 and the like, are not ported)
+    ram.w32(0x80062ae4 | 0, 3);
+    ram.w32(0x80062ae0 | 0, 4);
+    ram.w32(0x80062acc | 0, 1);
+    ram.w32(0x80062adc | 0, 3);
     this.physics = new ObjectPhysics(this);
   }
 
@@ -837,6 +848,7 @@ export class GoolRuntime {
     ram.w32(SP.globals, G.globals);
     for (let i = 0; i < 0x4f; i++) ram.w32(SP.tableCopy + 4 * i, ram.r32(G.opcodeTable + 4 * i));
     ram.w32(SP.table, SP.tableCopy);
+    this.drawn = [];
     if (!ram.r32(G.player)) return;
     for (let i = 0; i < 8; i++) {
       for (let o = ram.r32(G.objectLists + 8 * i + 4); o; ) {
@@ -900,6 +912,7 @@ export class GoolRuntime {
         const left = ram.r32(obj + 0xe4) - 1;
         ram.w32(obj + 0xe4, left);
         if (left === 0) ram.w32(obj + 0xac, ram.r32(obj + 0xac) & ~0x10000000);
+        this.physics.transform(obj); // gool_object_transform 8001AA80
       } else {
         ram.w32(obj + 0xdc, ram.r32(G.frameCount));
         // the position and rotation before this frame's code, for a platform carrying what stands on it (the game
@@ -918,12 +931,34 @@ export class GoolRuntime {
           if (stops(r)) return r;
         }
         this.physics.effect(obj); // gool_object_effect 8001BFDC
-        this.physics.physics(obj, prev); // gool_object_physics 8001D63C
+        this.physics.physics(obj, prev); // gool_object_physics 8001D63C (which builds the matrix)
         ram.w32(obj + 0xa8, ram.r32(obj + 0xa8) & ~0x20);
       }
-    }
+    } else this.physics.transform(obj); // gool_object_transform 8001AA80
+    if (this.drawable(obj, run)) this.drawn.push(obj);
     ram.w32(G.currentObject, 0);
     return OK;
+  }
+
+  /** The draw half of gool_object_update (8001CA0C-8001CBE4): whether the object goes to gool_object_render. */
+  private drawable(obj: number, run: number): boolean {
+    const ram = this.ram;
+    if (!ram.r32(obj + 0xe8) || ram.u8at(obj + 0x120) === 1 || ram.r32(obj + 0xac) & 0x100) return false;
+    const mask = ram.r32(G.updateMask);
+    if (!(mask & 4)) return false;
+    let on = 0;
+    if ((ram.r32(obj + 0xac) & 0x2000000 || ram.r32(obj + 0x100) & 0x20000) && mask & 0x4000) on = 1;
+    else {
+      const category = ram.r32(ram.r32(ram.r32(obj + 0x0c) + 0x10) + 4);
+      if (category === 0x100) {
+        // the player's category: effect 4 blinks it, every other frame (unless paused)
+        if (mask & 0x10) on = ram.r32(G.gameTimer) & 1 || ram.r32(0x8005f180 | 0) || ram.r32(obj + 0x108) !== 4 ? 1 : 0;
+      } else if (category === 0x200) on = mask & 0x200;
+      else if (category === 0x300 || category === 0x500 || category === 0x600) on = mask & 0x40;
+      else if (category === 0x400 || category === 0x900) on = mask & 0x800;
+    }
+    if (!run && !(mask & 0x8000000) && !(ram.r32(obj + 0x100) & 0x100000)) on = 0;
+    return on !== 0;
   }
 
   // ---- the interpreter (gool_interpret 8003A014) ----
