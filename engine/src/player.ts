@@ -142,6 +142,17 @@ export class Player {
       }
       // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
       for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
+      // under flag 0x800004 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50 (80062A60 /
+      // A64), camera-relative in world units as (y & 0xFFFE) << 16 | x and z; far away (0x80008000, −0x8000) without
+      if (rt.ram.r32(0x80062ad8 | 0) & 0x800004) {
+        const cam = [0, 1, 2].map((a) => rt.ram.r32((0x800607f4 + 4 * a) | 0));
+        for (const [ptr, at] of [[0x8006cc48, 0x80062a58], [0x8006cd50, 0x80062a60]]) {
+          const o = rt.ram.r32(ptr | 0);
+          const d = (a: number) => (rt.ram.r32((o + 0x60 + 4 * a) | 0) - cam[a]) >> 8;
+          rt.ram.w32(at | 0, o ? ((d(1) & 0xfffe) << 16) | (d(0) & 0xffff) : 0x80008000 | 0);
+          rt.ram.w32((at + 4) | 0, o ? d(2) : -0x8000);
+        }
+      }
     }
     rt.physics.setPad(held);
     rt.frame();

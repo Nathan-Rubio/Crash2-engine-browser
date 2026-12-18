@@ -43,10 +43,10 @@ relative to the camera path's yaw (80060914).
 Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `objmesh.ts`, checked on every SVTX
 frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
-vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 12 (reflections) and 19
-(Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech) ported (section "Object
-render modes and emitters"); modes 8 and 10, the screen-space objects (draw kinds 7, 11, 14), sprites and text not
-yet.
+vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 10 (dark levels), 12
+(reflections) and 19 (Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech)
+ported (section "Object render modes and emitters"); mode 8, the screen-space objects (draw kinds 7, 11, 14), sprites
+and text not yet.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -67,8 +67,8 @@ g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
 Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
-Next: object render mode 10 (zones with flag 0x800004), the screen-space objects
-(draw kinds 7, 11, 14: the warp room's gem and crystal icons); the other zone renderers (0x800004, 0x200, 0x100, 0x40,
+Next: the screen-space objects
+(draw kinds 7, 11, 14: the warp room's gem and crystal icons); the other zone renderers (0x200, 0x100, 0x40,
 DirnD); camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC /
 FUN_8002001C).
 
@@ -165,6 +165,7 @@ FUN_8002001C).
 | 8003E118 / 8003F1C8 / 800437D8 / 800454A4 / 8003E940 / 80045878 | model_draw_cut / model_draw_cut_between / model_cut_level / model_tri_cut / model_cut_edge / model_cut_piece_emit | render mode 19 (and 8 with 8003E4FC): the cut at a height (asm, not yet commented in Ghidra) |
 | 80040168 / 800417B0 / 800434EC | model_draw_mirror / model_draw_mirror_between / model_mirror_prep | render mode 12: each triangle mirrored at a height, then itself (asm) |
 | 80043310 / 800432F4 | model_cut_prep / model_water_prep | prep of modes 8 and 19 / mode 6: record words 0x15-0x17 to scratch 292 / 300 / 304 (asm) |
+| 80043324 / 800433A4 / 80043374 / 80044A70 / 80044BB4 / 80044E48 / 80044EC0 / 80044B00 / 80044AA8 / 80044AA0 | model_dark_prep / model_dark_amount / model_dark_prep_uncapped / world_dark_setup / world_dark_vertex / world_dark_tri / world_dark_quad / world_dark_vertex_both / world_dark_vertex_one / world_dark_vertex_none | mode 10 and world renderer 0x800004: the dark levels (asm) |
 | 8003FF14 / 80040FC4 / 8003DEDC / 8003EF8C / 8003F59C / 80041218 / 8003FB24 / 80041784 / 800437BC / 800437F4 / 8003FD14 | model_draw_water / model_draw_water_between / model_water_local / model_water_local_between / model_tri_water / model_tri_water_world / model_water_piece / model_water_piece_world / model_water_level / model_water_level_world / model_vertex_world | render mode 6: objects in water (asm) |
 | 8004351C / 8004075C / 80040948 | model_lit_setup / model_tri_emit_lit / model_tri_emit_lit2 | emitter kinds 4 and 5: lit per polygon, additive front faces (asm) |
 | 80041B80 | model_tri_emit_onscreen | emitter kind 3: kind 0 plus a cull of polygons wholly off one screen edge (asm) |
@@ -1091,7 +1092,7 @@ handlers of an earlier one):
 | 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | the values (2026-12-18), read by mode 12 for Crash |
 | 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
 | 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
-| 0x800004 | ACC = 10, ADC = 0x12 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | no |
+| 0x800004 | ACC = 10, ADC = 0x12, light points 80062A58..A64 from 8006CC48 / 8006CD50 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | yes (2026-12-18) |
 | 0x200 | | 80043B5C / 80043B74 / 80043C48 / 80043C2C / 80043D34 | 19 1D 20 21 22 | no |
 | 0x100 | a50 = 8006CC38 << 4, ac0 = g[136] << 4, ac4 = g[137], object positions 8006CD50 / 8006CC48 | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | no |
 | 0x8000 | ac0 = g[136] << 4, ac4 = g[137] | 80044980 / default / default / 800449B0 / 80044A04 | 02 | yes |
@@ -1307,8 +1308,34 @@ that is the same as the game's split, the colours being interpolated linearly ei
 frames on the water levels, 1,934 draws took the model-space level and none the world-space one (the turned
 objects in 0A, 0D and 23 were above the water then), so the world-space way is not checked against a real draw.
 
-**Not yet:** mode 10 (prep
-80043324: a fade of word 0x10 by height, held to 3072 for Crash; 4,115 draws), mode 8's 8003E4FC (not seen), emitter
+**Mode 10 and world renderer 0x800004: the dark levels** (zone flag 0x800004 (on the disc bit 4): levels 07, 0C, 25,
+27). FUN_80020A24 sets the object default mode 80062ACC = 10, the world renderer 80044A70 and two light points from the
+objects in 8006CC48 and 8006CD50 (GOOL globals; in 0C the first is the firefly, JuFcV): 80062A58 = (((y − camera y) >>
+8) & 0xFFFE) << 16 | ((x − camera x) >> 8) & 0xFFFF, 80062A5C = (z − camera z) >> 8; 80062A60 / A64 the same for the
+second; 0x80008000 / −0x8000 (far away) when the global is 0. The distance to a point is |dz| + |dy| + |dx|, dy and dx
+from the packed words' difference (so y takes x's borrow), camera-relative in world units (the camera matrix's
+translation, 80060788.., is g_cameraPos >> 8: camera_setup_matrices 80017BC4 → FUN_8004EDC8).
+- Objects, mode 10 = mode 1's draw (8003E360 / 8003F410) with prep 80043324 (800433A4): per point 8000 − distance
+  from the object, held at 0; amount = 4096 − both, held at 0, plus record word 0x10's amount (obj+0x26), held to
+  4096, and to 3072 for g_player (8005F38C); the flash colour (record word 0x11) set to 0. So objects go toward black
+  away from the lights, Crash never past three quarters. (Mode 18's prep 80043374 is the same without the cap.)
+- World, 80044A70 (far colour 0, the points to scratch 124 / 128 / 136 / 140), per polygon 80044E48 (triangles) /
+  80044EC0 (quads), per vertex 80044BB4: the polygon's first vertex picks the lights, one being used only when it is
+  within 5600 of that vertex (the routine for the other vertices, t2, is 80044B00 both, 80044AA8 one (with the other
+  point swapped in, 80044D48), 80044AA0 none). Each vertex then takes 4800 − its distance from each light used,
+  held at 0. When no light reaches the first vertex and no vertex has y bit 2 or 3 (80044D68 tests them or'd), the
+  polygon is sent as a flat black one without its texture (GPU 0x20 / 0x28, 80044D98 / 80044DFC). Per vertex
+  (80044C88): y bit 3 adds 1227 (409, and the branch's delay slot adds 818 whatever bit 2 is); y bit 2 alone keeps
+  the vertex's colour; then light 0 is black, 4096 or more the colour as it is, else DPCS toward black by 4096 −
+  light. Skies are measured from the camera (no zone offset).
+In the engine: `player.ts` writes the points before the objects run, `objmesh.ts` darkAmount, the world shader
+(`uDarkLights`, `uDarkCam`, `vFlatBlack`), the world vertex format now carrying the polygon's first vertex and its
+or'd flags (`worldmesh.ts`, WORLD_STRIDE 44). Checked in the browser on level 0C: the start's warp room (its vertices
+have y bit 2) stays lit while Crash is darkened; in the jungle the ground around the firefly is lit and the rest fades
+to black, and with "Fog and light" off everything is lit. `test/objects.ts`: 4,115 mode 10 draws in 07 0C 25 27.
+Not compared with the real game.
+
+**Not yet:** mode 8's 8003E4FC (not seen), emitter
 kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)

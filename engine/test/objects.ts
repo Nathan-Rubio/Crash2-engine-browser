@@ -11,7 +11,7 @@
 //    mode 12 its mirror height, every emitter kind 4 / 5 draw its light rows (a draw kind whose transform loads them);
 //    lit meshes build too. Mode 6 draws (objects in water) are counted by how their water level was taken (model or
 //    world height, or none when the object is wholly above it). Counts the render modes (obj+0x121) and emitter
-//    kinds (obj+0x122) not ported yet (modes 8, 10; kinds 1, 2), and the matrix builders that are not.
+//    kinds (obj+0x122) not ported yet (mode 8; kinds 1, 2), and the matrix builders that are not.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
@@ -48,6 +48,7 @@ const bad = (what: string) => {
 };
 const modes = new Map<string, number>();
 const water = new Map<string, number>();
+const dark: number[] = [];
 const missing = new Map<string, number>();
 let frames = 0, triangles = 0, drawnTotal = 0, crashDrawn = 0, levelsWithCrash = 0;
 
@@ -121,8 +122,10 @@ for (const f of files) {
       if (d.obj === player.object) crash++;
       const key = `mode ${d.mode} kind ${d.kind}`;
       kinds.add(key);
-      // ported: modes 1, 6, 12, 19; kinds 0, 3 (kind 0 with an off-screen cull), 4, 5
-      if (![1, 6, 12, 19].includes(d.mode) || ![0, 3, 4, 5].includes(d.kind)) modes.set(key, (modes.get(key) ?? 0) + 1);
+      // ported: modes 1, 6, 10, 12, 19; kinds 0, 3 (kind 0 with an off-screen cull), 4, 5
+      if (![1, 6, 10, 12, 19].includes(d.mode) || ![0, 3, 4, 5].includes(d.kind)) modes.set(key, (modes.get(key) ?? 0) + 1);
+      if (d.mode === 10 && (d.flash[0] || d.flash[1] || d.flash[2] || d.flash[3] < 0 || d.flash[3] > 1)) bad(`${id} ${d.key}: mode 10 flash ${d.flash.join(" ")}`);
+      if (d.mode === 10) dark.push(d.flash[3]);
       if (d.mode === 6) {
         const w = d.water ? (d.water[0] === 1 ? "model" : "world") : "none";
         water.set(w, (water.get(w) ?? 0) + 1);
@@ -154,6 +157,7 @@ for (const f of files) {
   console.log(`${id}: ${drawn} object draws in 300 frames (player ${who} ${crash}${animated ? "" : ", no animation"}), ${built.size} frames built, ${[...kinds].join(", ")}`);
 }
 console.log(`\n${frames} animation frames decoded (${triangles} triangles); ${drawnTotal} object draws, Crash drawn in ${levelsWithCrash} levels`);
+if (dark.length) console.log(`mode 10 draws: ${dark.length}, toward black by ${dark.filter((a) => a >= 1).length} fully, ${dark.filter((a) => a > 0 && a < 1).length} partly, ${dark.filter((a) => a <= 0).length} not at all`);
 console.log("mode 6 draws by water level:", [...water].map(([k, v]) => `${k}: ${v}`).join("; "));
 console.log("render modes / emitter kinds not ported yet:", modes.size ? [...modes].map(([k, v]) => `${k}: ${v}`).join("; ") : "none");
 if (missing.size) console.log("matrix builders not ported:", [...missing].map(([k, v]) => `${k} x${v}`).join("; "));

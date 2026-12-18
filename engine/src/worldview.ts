@@ -30,6 +30,7 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec3 aDepthPoint;
 layout(location = 3) in uint aTexture; // bits 0-11 texture word, 12-13 corner, 14-31 table base (worldmesh.ts)
+layout(location = 4) in vec3 aFirst;   // the polygon's first vertex
 uniform mat4 uMatrix;
 uniform usampler2D uTable;
 uniform uint uTimer;
@@ -46,6 +47,10 @@ uniform int uWaterSin[17];  // the game's sine at 0, 64, ..., 1024
 uniform uint uWaterColor;   // g[136] (8006CD90) & 0xFFFFFF, r in the low byte; 0 = none
 uniform ivec3 uFarColor;    // RFC, GFC, BFC as colour bytes
 uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000: the amount (IR0) in x
+// 0x800004 (80044A70, per polygon 80044E48 / 80044EC0, per vertex 80044BB4): the two light points 80062A58 /
+// 80062A60 (y << 16 | x, camera-relative, world units) and their z, and the camera (g_cameraPos >> 8; 0 for skies)
+uniform ivec4 uDarkLights;
+uniform ivec3 uDarkCam;
 // emitter kinds 4 and 5 (objmesh.ts ModelLight, 8004075C / 80040948): 0 for the others
 uniform int uKind;
 uniform ivec3 uLightRow1;   // light matrix rows 1 and 3 in model space
@@ -58,6 +63,7 @@ uniform ivec4 uSpec[32];    // the highlight table at 8005C650, four bytes to an
 uniform ivec4 uSplit;
 uniform vec3 uSplitRow;
 out vec3 vColor;
+flat out int vFlatBlack; // 0x800004: no light reaches the polygon's first vertex and no vertex is marked
 out vec3 vSplitColor;
 out float vSplitY;
 flat out vec3 vFront;       // lit kinds: the polygon's colour seen from the front and from behind
@@ -95,6 +101,14 @@ vec3 depthCue(vec3 rgb, int ir0) {
   return vec3(clamp(mac >> 4, 0, 255)) / 255.0;
 }
 
+// 0x800004: the distance to a light point as 80044BB4 takes it, |dz| + |dy| + |dx|, y and x from the packed words'
+// difference (y << 16 | x, so y takes x's borrow)
+int lightDistance(ivec3 r, int point, int z) {
+  uint packed = (uint(r.y) << 16) | (uint(r.x) & 0xffffu);
+  int d = int(packed - uint(point));
+  return abs(r.z - z) + abs(d >> 16) + abs((d << 16) >> 16);
+}
+
 // The lit kinds' colour for one side: brightness ((IR1 + 4096) · 7 + 8192) >> 4 (>> 5 behind) less the flash
 // amount, held at 0, as IR0 for DPCS from black (RGBC = 0) toward the far colour; plus the highlight
 // table[|IR3 >> 3| − 384] (nothing below 384, the last entry past 511; >> 3 behind), each byte held to 255
@@ -126,6 +140,21 @@ void main() {
     if (d >= 0) vColor = depthCue(vColor, d << uCue.x);
   }
   if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
+  vFlatBlack = 0;
+  if (!uModel && uRenderer == 0x800004) {
+    // the polygon's first vertex picks the lights: one is used only if it is within 5600 of it; then each vertex
+    // takes 4800 − distance from each (held at 0)
+    ivec3 first = ivec3(round(aFirst)) - uDarkCam, at = ivec3(round(aPosition)) - uDarkCam;
+    bool near1 = lightDistance(first, uDarkLights.x, uDarkLights.y) <= 5600;
+    bool near2 = lightDistance(first, uDarkLights.z, uDarkLights.w) <= 5600;
+    int light = (near1 ? max(4800 - lightDistance(at, uDarkLights.x, uDarkLights.y), 0) : 0)
+      + (near2 ? max(4800 - lightDistance(at, uDarkLights.z, uDarkLights.w), 0) : 0);
+    // none near and no vertex marked: a flat black polygon, no texture (GPU 0x20 / 0x28, 80044D98)
+    if (!near1 && !near2 && ((marks >> 2) & 3u) == 0u) vFlatBlack = 1;
+    // y bit 3: 1227 more (409, and the branch's delay slot adds 818); y bit 2 alone: the colour as it is
+    if ((marks & 2u) != 0u) light += 1227;
+    if ((marks & 3u) != 1u) vColor = light == 0 ? vec3(0.0) : light >= 4096 ? vColor : depthCue(vColor, 4096 - light);
+  }
   vOneSided = uModel ? aTexture >> 31 : 0u;
   vSplitY = uSplit.x == 2 ? dot(uSplitRow, aPosition) : aPosition.y;
   vSplitColor = vColor;
@@ -205,6 +234,7 @@ uniform ivec3 uClip;
 // with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
 uniform int uKind;
 uniform ivec4 uSplit;  // render mode 6 (see the vertex shader): the part where level − y >= 0 takes vSplitColor
+flat in int vFlatBlack;
 flat in vec3 vFront;
 in vec3 vSplitColor;
 in float vSplitY;
@@ -228,6 +258,11 @@ void main() {
   if (uKind == 0 ? vOneSided != 0u && !front : uKind == 5 && vOneSided != 0u && vBlend != 0 && !front) discard;
   int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
   if (uClip.x != 0 && ((float(uClip.y) - vModelY >= 0.0) != (uClip.z >= 0))) discard;
+  if (vFlatBlack != 0) {
+    if (uMode != -1) discard; // opaque
+    color = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   bool semi = false;
   vec3 shade = uKind != 0 ? (front ? vFront : vBack) : uSplit.x != 0 && float(uSplit.y) - vSplitY >= 0.0 ? vSplitColor : vColor;
   vec3 rgb = shade;
@@ -336,7 +371,7 @@ export class WorldView {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
     for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
-      "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue"]) {
+      "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -433,11 +468,12 @@ export class WorldView {
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
-    for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
+    for (let i = 0; i < 5; i++) gl.enableVertexAttribArray(i);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, WORLD_STRIDE, 0);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, WORLD_STRIDE, 12);
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, WORLD_STRIDE, 16);
     gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, WORLD_STRIDE, 28);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, WORLD_STRIDE, 32);
     gl.bindVertexArray(null);
     const table = this.texture(gl.TEXTURE_2D);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
@@ -695,8 +731,12 @@ export class WorldView {
     const shown = zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
     this.setRenderer();
     const skies = shown.filter((w) => w.sky);
+    // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
+    gl.uniform3i(u.uDarkCam, 0, 0, 0);
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
+    const ram = this.player?.runtime.ram;
+    if (ram) gl.uniform3i(u.uDarkCam, ...([0, 1, 2].map((a) => ram.r32((0x800607f4 + 4 * a) | 0) >> 8) as [number, number, number]));
     const matrix = this.matrix(this.position);
     const draws = this.objectsShown ? (this.player?.draws() ?? []) : [];
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
@@ -721,8 +761,8 @@ export class WorldView {
     let renderer = r?.renderer ?? 0;
     // 0x200000: the depth cue of 0x20 while g[149] is 0, else a renderer not ported yet (8004599C)
     if (renderer === 0x200000) renderer = g149 === 0 ? 0x20 : 0;
-    // not ported yet: 0x800004 (80044A70), 0x200 (80043B5C), 0x100 (80042C70), 0x40 (80043D54), DirnD (80045C18)
-    if ((renderer !== 8 && renderer !== 0x20 && renderer !== 0x8000) || !this.effects) renderer = 0;
+    // not ported yet: 0x200 (80043B5C), 0x100 (80042C70), 0x40 (80043D54), DirnD (80045C18)
+    if ((renderer !== 8 && renderer !== 0x20 && renderer !== 0x8000 && renderer !== 0x800004) || !this.effects) renderer = 0;
     gl.uniform1i(u.uRenderer, renderer);
     if (!r) return;
     gl.uniform2i(u.uWaterArgs, r.water[0], r.water[1]);
@@ -731,8 +771,11 @@ export class WorldView {
     gl.uniform1ui(u.uWaterColor, g136 & 0xffffff);
     // the far colour: 0x20 splits property 0x1DE[0] (8004399C), 0x8000 splits g[136] << 4 (80044980): RFC from
     // bits 20-27, GFC 12-19, BFC 4-11 of the word
-    const far = renderer === 0x8000 ? (g136 << 4) >>> 0 : r.cue[0] >>> 0;
+    // 0x800004's setup (80044A70) sets it to black
+    const far = renderer === 0x8000 ? (g136 << 4) >>> 0 : renderer === 0x800004 ? 0 : r.cue[0] >>> 0;
     gl.uniform3i(u.uFarColor, (far >>> 20) & 0xff, (far >>> 12) & 0xff, (far >>> 4) & 0xff);
+    const ram = this.player?.runtime.ram;
+    if (ram) gl.uniform4i(u.uDarkLights, ...([0, 4, 8, 12].map((o) => ram.r32((0x80062a58 + o) | 0)) as [number, number, number, number]));
     if (renderer === 0x8000) gl.uniform3i(u.uCue, g137, 0, 0);
     else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
   }

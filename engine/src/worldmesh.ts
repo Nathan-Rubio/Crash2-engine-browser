@@ -2,8 +2,12 @@
 // distance-picked textures (80042548 / 80042818) are chosen on the GPU every frame from the game timer and depth.
 import { oddPolygon, reachableRecords, type Scenery } from "./scenery.ts";
 
-/** Bytes per vertex: f32 x3 position, u8 x3 colour + the vertex flags (y bits 2-3), f32 x3 depth point, u32 texture. */
-export const WORLD_STRIDE = 32;
+/**
+ * Bytes per vertex: f32 x3 position, u8 x3 colour + the vertex flags (bits 0-1: y bits 2-3; bits 2-3: the same bits
+ * of all the polygon's vertices or'd), f32 x3 depth point, u32 texture, f32 x3 the polygon's first vertex (the one
+ * the 0x800004 renderer picks its lights by, 80044BB4).
+ */
+export const WORLD_STRIDE = 44;
 
 /** Words before a world's animation words in the table: [animation count, record count, page layer + 1 (8 slots)]. */
 export const TABLE_HEAD = 10;
@@ -86,16 +90,19 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
       // B C D for a quad), averaged (its table index is the sum of their screen depths >> 11)
       const last = p.verts.length === 4 ? p.verts.slice(1) : p.verts;
       const point = [0, 1, 2].map((a) => last.reduce((n, k) => n + s.positions[3 * k + a], 0) / 3 + origin[a]);
+      const polyFlags = p.verts.reduce((n, k) => n | s.vertexFlags[k], 0) & 3;
       for (const corner of tri) {
         const k = p.verts[corner];
         const o = v++ * WORLD_STRIDE;
         for (let a = 0; a < 3; a++) out.setFloat32(o + 4 * a, s.positions[3 * k + a] + origin[a], true);
         const c = 4 * s.colorIndex[k];
         for (let a = 0; a < 3; a++) out.setUint8(o + 12 + a, s.colors[c + a]);
-        // bit 0: the water renderer moves the vertex (y bit 2), bit 1: it may take the water colour (y bit 3)
-        out.setUint8(o + 15, s.vertexFlags[k]);
+        // bit 0: the water renderer moves the vertex (y bit 2), bit 1: it may take the water colour (y bit 3);
+        // bits 2-3: those bits of any of the polygon's vertices (80044D68 tests them or'd)
+        out.setUint8(o + 15, s.vertexFlags[k] | (polyFlags << 2));
         for (let a = 0; a < 3; a++) out.setFloat32(o + 16 + 4 * a, point[a], true);
         out.setUint32(o + 28, (p.texture & 0xfff) | (corner << 12) | (base << 14), true);
+        for (let a = 0; a < 3; a++) out.setFloat32(o + 32 + 4 * a, s.positions[3 * p.verts[0] + a] + origin[a], true);
       }
     }
   }

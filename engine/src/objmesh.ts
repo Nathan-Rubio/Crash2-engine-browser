@@ -174,6 +174,27 @@ function modelLight(ram: Ram, obj: number, kind: number): ModelLight | null {
 }
 
 /**
+ * Render mode 10's flash amount (prep 80043324, 800433A4; drawn by mode 1's 8003E360 / 8003F410): toward black (the
+ * flash colour, record word 0x11, set to 0) by 4096 less the light from the two points 80062A58 / 80062A60 (each 8000
+ * less the distance |dz| + |dy| + |dx| from the object, camera-relative in world units, held at 0), held at 0; plus
+ * the object's own amount, held to 4096, and to 3072 for g_player.
+ */
+function darkAmount(ram: Ram, obj: number, own: number): number {
+  const rel = [0, 1, 2].map((a) => (ram.r32(obj + 0x60 + 4 * a) >> 8) - (ram.r32((0x800607f4 + 4 * a) | 0) >> 8));
+  const packed = (rel[1] << 16) | (rel[0] & 0xffff);
+  let light = 0;
+  for (const at of [0x80062a58, 0x80062a60]) {
+    const d = (packed - ram.r32(at | 0)) | 0;
+    const v = 8800 - Math.abs((rel[2] - ram.r32((at + 4) | 0)) | 0) - Math.abs(d >> 16) - 800 - Math.abs((d << 16) >> 16);
+    light += Math.max(v, 0);
+  }
+  let a = Math.max(4096 - light, 0) + own;
+  if (a > 4096) a = 4096;
+  if (obj === (ram.r32(0x8005f38c | 0) | 0) && a > 3072) a = 3072;
+  return a;
+}
+
+/**
  * The model objects in `drawn` (runtime.drawn) as the draw records have them. Objects without a model frame this
  * frame (sprites, text, an entry not in the level) are left out.
  */
@@ -209,10 +230,11 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
     for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) matrix[col * 4 + row] = m[row][col] / 4096;
     matrix.set([ram.r32(obj + 0x60) >> 8, ram.r32(obj + 0x64) >> 8, ram.r32(obj + 0x68) >> 8, 1], 12);
     const amount = ram.s16(obj + 0x26);
-    const flash: [number, number, number, number] = [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096];
+    let flash: [number, number, number, number] = [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096];
     const kind = ram.u8at(obj + 0x122);
     // kinds 4 and 5 are drawn in mode 1 whatever obj+0x121 says (8001AFF4)
     const mode = kind === 4 || kind === 5 ? 1 : ram.u8at(obj + 0x121) || ram.r32(0x80062acc | 0);
+    if (mode === 10) flash = [0, 0, 0, darkAmount(ram, obj, amount) / 4096];
     const light = kind === 4 || kind === 5 ? modelLight(ram, obj, kind) : null;
     // gool_object_render 8001B5A4-8001B6C4: mode 12's record[0x14] = (floor − y) · 32 / the model's scale y (TGEO
     // header +4, not the object's): for Crash the zone's ice height 8006CCE4 (zone flag 0x1000, not when the
