@@ -62,6 +62,9 @@ uniform ivec4 uSpec[32];    // the highlight table at 8005C650, four bytes to an
 // uSplitRow); y = the level; z = shift; w = mask. Under the level the colours are (colour >> shift) & mask
 uniform ivec4 uSplit;
 uniform vec3 uSplitRow;
+// a screen-space object's ordering-table offset as a depth: the depth test sees it uDepthShift further (objmesh.ts
+// order), within the view's near and far planes
+uniform float uDepthShift;
 out vec3 vColor;
 flat out int vFlatBlack; // 0x800004: no light reaches the polygon's first vertex and no vertex is marked
 out vec3 vSplitColor;
@@ -134,6 +137,10 @@ void main() {
       vColor = vec3(float(uWaterColor & 255u), float((uWaterColor >> 8) & 255u), float((uWaterColor >> 16) & 255u)) / 255.0;
   }
   gl_Position = uMatrix * vec4(position, 1.0);
+  if (uModel && uDepthShift != 0.0) {
+    float f = clamp(gl_Position.w + uDepthShift, ${NEAR + 1}.0, ${FAR * 0.99}.0);
+    gl_Position.z = (${(FAR + NEAR) / (FAR - NEAR)} + ${(-2 * FAR * NEAR) / (FAR - NEAR)} / f) * gl_Position.w;
+  }
   if (!uModel && uRenderer == 0x20) {
     // the vertex's screen depth (SZ, held to 0-65535) past the start, << shift; nearer vertices keep their colour
     int d = clamp(int(gl_Position.w), 0, 0xffff) - uCue.y;
@@ -370,7 +377,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
@@ -574,6 +581,14 @@ export class WorldView {
   }
 
   /** Projection times view; `eye` is the zero vector for the sky, which stays centred on the camera. */
+  /** The projection alone, for points already in camera space (x right, y up, z forward). */
+  private projection(): Float32Array {
+    const f = this.focal();
+    const a = (FAR + NEAR) / (FAR - NEAR);
+    const b = (-2 * FAR * NEAR) / (FAR - NEAR);
+    return new Float32Array([(f * 3) / 4, 0, 0, 0, 0, (f * SCREEN_HALF) / DRAWN_HALF, 0, 0, 0, 0, a, 1, 0, 0, b, 0]);
+  }
+
   private matrix(eye: number[]): Float32Array {
     const { right, up, forward } = this.axes();
     const dot = (a: number[]) => a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2];
@@ -667,7 +682,15 @@ export class WorldView {
       }
       // the reflection: y → H − y in model space
       const model = reflections ? mul4(d.matrix, new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, d.mirror!, 0, 1])) : d.matrix;
-      this.draw(mesh, mul4(view, model));
+      if (d.screen) {
+        // screen space: camera-space already, z from the projection distance H (the GTE's TRZ, 800446F0). Its depth
+        // against the world comes from the ordering table only: offset b slots is 32·b / 3 of depth (three SZ / 32)
+        const camera = Float32Array.from(model);
+        camera[14] += this.camera?.projection ?? 0x120;
+        gl.uniform1f(u.uDepthShift, (-32 * d.order) / 3 || 0.001);
+        this.draw(mesh, mul4(this.projection(), camera));
+        gl.uniform1f(u.uDepthShift, 0);
+      } else this.draw(mesh, mul4(view, model));
       if (d.obj === this.player?.object) crash = true;
     }
     while (this.objectMeshes.size > OBJECT_MESHES) {

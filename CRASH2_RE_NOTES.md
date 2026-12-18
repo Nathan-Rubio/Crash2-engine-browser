@@ -45,8 +45,8 @@ frame and every level's object draws by `engine/test/objects.ts`): Crash, crates
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
 vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 10 (dark levels), 12
 (reflections) and 19 (Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech)
-ported (section "Object render modes and emitters"); mode 8, the screen-space objects (draw kinds 7, 11, 14), sprites
-and text not yet.
+ported (section "Object render modes and emitters"), and the screen-space draw kinds 6, 11, 13 and 14 (the title
+screen's logos, the warp room's gem and crystal icons); mode 8, draw kind 7, sprites and text not yet.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -67,8 +67,7 @@ g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
 Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
-Next: the screen-space objects
-(draw kinds 7, 11, 14: the warp room's gem and crystal icons); the other zone renderers (0x200, 0x100, 0x40,
+Next: the other zone renderers (0x200, 0x100, 0x40,
 DirnD); camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC /
 FUN_8002001C).
 
@@ -165,6 +164,7 @@ FUN_8002001C).
 | 8003E118 / 8003F1C8 / 800437D8 / 800454A4 / 8003E940 / 80045878 | model_draw_cut / model_draw_cut_between / model_cut_level / model_tri_cut / model_cut_edge / model_cut_piece_emit | render mode 19 (and 8 with 8003E4FC): the cut at a height (asm, not yet commented in Ghidra) |
 | 80040168 / 800417B0 / 800434EC | model_draw_mirror / model_draw_mirror_between / model_mirror_prep | render mode 12: each triangle mirrored at a height, then itself (asm) |
 | 80043310 / 800432F4 | model_cut_prep / model_water_prep | prep of modes 8 and 19 / mode 6: record words 0x15-0x17 to scratch 292 / 300 / 304 (asm) |
+| 80044558 / 80044594 | obj_transform_screen / obj_transform_screen_world | screen-space draw kinds 6 / 13 and 7, both through 80043090 (asm) |
 | 80043324 / 800433A4 / 80043374 / 80044A70 / 80044BB4 / 80044E48 / 80044EC0 / 80044B00 / 80044AA8 / 80044AA0 | model_dark_prep / model_dark_amount / model_dark_prep_uncapped / world_dark_setup / world_dark_vertex / world_dark_tri / world_dark_quad / world_dark_vertex_both / world_dark_vertex_one / world_dark_vertex_none | mode 10 and world renderer 0x800004: the dark levels (asm) |
 | 8003FF14 / 80040FC4 / 8003DEDC / 8003EF8C / 8003F59C / 80041218 / 8003FB24 / 80041784 / 800437BC / 800437F4 / 8003FD14 | model_draw_water / model_draw_water_between / model_water_local / model_water_local_between / model_tri_water / model_tri_water_world / model_water_piece / model_water_piece_world / model_water_level / model_water_level_world / model_vertex_world | render mode 6: objects in water (asm) |
 | 8004351C / 8004075C / 80040948 | model_lit_setup / model_tri_emit_lit / model_tri_emit_lit2 | emitter kinds 4 and 5: lit per polygon, additive front faces (asm) |
@@ -1282,10 +1282,27 @@ flag 1 with property 0x186, 10 under 0x800004; property 0x186: 80062A3C = p0 << 
 p4, 8006CD48 = p0 (without it 8006CD48 = 0x80000000, AD0 = AD4 = 0); flag 0x1000: property 0x297 → AD0 = p1, AD4 =
 p2, 8006CCE4 = p0.
 
-**Screen-space objects** (not ported): draw kind 14's transform 800446F0 (and 7's 80044594) builds its matrix with
-80043090, which scales the object matrix's y and z rows by 160/256 and negates them, and loads no camera translation:
-these objects sit in front of the camera. In the warp room (level 02) the gem and crystal icons that show at a level
-portal are such objects; the engine draws them at their raw positions near the world origin.
+**Screen-space objects** (2026-12-18). The draw-time transform (table 8005B690 by draw kind obj+0x120) of kinds 6 and
+13 (80044558) and 11 and 14 (800446F0, which first turns the light vectors) takes the object's matrix (the data block
+at obj+8, already in the GTE's rotation registers) through 80043090 as the whole rotation, with no camera: row 0 as
+it is, row 1 × 160 >> 8 and negated, row 2 negated (an earlier note here said row 2 is scaled too: it is not). The
+translation is (x >> 8, −(y >> 8), H) (CFC2 H, CTC2 TRX / TRY / TRZ): the object sits at the projection plane and its x
+and y are screen pixels from the centre (OFX / OFY). The game camera's matrix scales y by the same −5/8
+(FUN_80017AF8), which the view's projection already takes out, so in the engine these draws go through the
+projection alone with camera-space (x, −GTE y × 8 / 5, GTE z) (`objmesh.ts` screen, `worldview.ts` projection()).
+Draw kind 7 (80044594: the same matrix, positioned in the world by 80043110) is seen nowhere on the disc, not ported.
+Seen: the title screen's logos (level 3C: UI1YV Universal, NE1YV the backdrop of the Naughty Dog intro, kind 6) now
+drawn centred on the screen; the warp room's gem and crystal icons (level 02: Ge10V, Cry1V, Cry2V, kind 14), placed
+by their scripts at the screen points of the portals (vector sub-op 1's projection), seen during Crash's warp-in.
+
+**Ordering-table offset obj+0x118.** The emitters put each polygon in OT slot (obj+0x118 + 1904) − (SZ1 + SZ2 +
+SZ3) / 32, held to 0-2047 (8003DC88 → scratch 240, 8003EBEC..8003EC64; modes that use 8004379C take record words
+0x12 / 0x13 = obj+0x118 + 80062AD0 / AD4 instead). A larger offset sorts the object nearer. Offsets are used
+everywhere: Crash +24 to +40, the warp-in rings −10 / −50, crates and enemies +24, the shadow −2 or +24..40, Cry2V −80,
+the title backdrop −2048 (always slot 0, the back). The engine keeps the depth buffer for the world and world-space
+objects and ignores the offset there; only screen-space objects, whose depth means nothing in the world, take it, as a
+camera depth 32 · offset / 3 further (three SZ per slot / 32), held within the view's near and far planes (`worldview.ts`
+uDepthShift). This assumes the world's polygons use the same slot base (1904); not checked in the world renderer.
 
 **Mode 6: objects in water** (8003FF14 same frame / 80040FC4 between frames; prep 800432F4 puts record words 0x15 /
 0x16 / 0x17 in scratch 292 / 300 / 304: the water height (<< 4), a shift and a colour mask, from the object when

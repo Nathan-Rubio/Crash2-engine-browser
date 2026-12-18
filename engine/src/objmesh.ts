@@ -50,6 +50,16 @@ export interface ObjectDraw {
    * path, level in model units); 2: the height after the object's matrix, in world units (8003FD14).
    */
   water: [space: number, level: number, shift: number, mask: number] | null;
+  /**
+   * Drawn in screen space (draw kinds 6, 11, 13, 14: 80044558 / 800446F0): `matrix` is then in camera space (x
+   * right, y up, z forward, as the view's projection takes it), less the projection distance H the view adds to z.
+   */
+  screen: boolean;
+  /**
+   * obj+0x118: the object's ordering-table offset. The emitters put a polygon in slot (obj+0x118 + 1904) − (SZ1 + SZ2
+   * + SZ3) / 32, held to 0-2047 (8003DC88, 8003EBEC), so a larger offset sorts it nearer.
+   */
+  order: number;
   /** Emitter kinds 4 and 5 (gems, crystals, ...): the two light rows in model space, for the shader. */
   light: ModelLight | null;
   /**
@@ -173,6 +183,9 @@ function modelLight(ram: Ram, obj: number, kind: number): ModelLight | null {
   };
 }
 
+/** The draw kinds (obj+0x120) whose transform (table 8005B690) puts the object in screen space. */
+const SCREEN_KINDS = new Set([6, 11, 13, 14]);
+
 /**
  * Render mode 10's flash amount (prep 80043324, 800433A4; drawn by mode 1's 8003E360 / 8003F410): toward black (the
  * flash colour, record word 0x11, set to 0) by 4096 less the light from the two points 80062A58 / 80062A60 (each 8000
@@ -229,6 +242,20 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
     const matrix = new Float32Array(16);
     for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) matrix[col * 4 + row] = m[row][col] / 4096;
     matrix.set([ram.r32(obj + 0x60) >> 8, ram.r32(obj + 0x64) >> 8, ram.r32(obj + 0x68) >> 8, 1], 12);
+    // draw kinds 6 / 13 (80044558) and 11 / 14 (800446F0, which also turns the light vectors): the object's matrix
+    // through 80043090 (row 1 × −160 >> 8, row 2 negated) as the whole rotation, no camera, and the translation
+    // (x >> 8, −(y >> 8), H): in front of the camera at the projection plane, x and y in screen pixels from the
+    // centre. The game camera's matrix has the same y scale (FUN_80017AF8, × −5 >> 3), which the view's projection
+    // takes out: y up = −GTE y × 8 / 5
+    const screen = SCREEN_KINDS.has(ram.u8at(obj + 0x120));
+    if (screen) {
+      const half = (v: number) => (v << 16) >> 16;
+      for (let col = 0; col < 3; col++) {
+        matrix[col * 4 + 1] = (-half(-((160 * m[1][col]) >> 8)) * 1.6) / 4096;
+        matrix[col * 4 + 2] = half(-m[2][col]) / 4096;
+      }
+      matrix.set([ram.r32(obj + 0x60) >> 8, (ram.r32(obj + 0x64) >> 8) * 1.6, 0, 1], 12);
+    }
     const amount = ram.s16(obj + 0x26);
     let flash: [number, number, number, number] = [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096];
     const kind = ram.u8at(obj + 0x122);
@@ -302,6 +329,8 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
       kind,
       clip,
       water,
+      screen,
+      order: ram.r32(obj + 0x118) | 0,
       light,
       mirror,
     });
