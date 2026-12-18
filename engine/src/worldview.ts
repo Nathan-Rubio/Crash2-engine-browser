@@ -53,7 +53,13 @@ uniform ivec3 uLightRow3;
 uniform ivec3 uLightFar;    // the flash colour bytes (far colour, setup 8004351C)
 uniform int uLightAmount;   // obj+0x26, taken off the brightness
 uniform ivec4 uSpec[32];    // the highlight table at 8005C650, four bytes to an entry
+// render mode 6 (objmesh.ts water): x = 0 off, 1 model height, 2 height after the object's matrix (row in
+// uSplitRow); y = the level; z = shift; w = mask. Under the level the colours are (colour >> shift) & mask
+uniform ivec4 uSplit;
+uniform vec3 uSplitRow;
 out vec3 vColor;
+out vec3 vSplitColor;
+out float vSplitY;
 flat out vec3 vFront;       // lit kinds: the polygon's colour seen from the front and from behind
 flat out vec3 vBack;
 out float vModelY; // a model's own height (model units), for the clip of render modes 19 and 8
@@ -121,7 +127,18 @@ void main() {
   }
   if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
   vOneSided = uModel ? aTexture >> 31 : 0u;
-  if (uModel && uKind == 0 && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
+  vSplitY = uSplit.x == 2 ? dot(uSplitRow, aPosition) : aPosition.y;
+  vSplitColor = vColor;
+  if (uModel && uSplit.x != 0) {
+    // 8003FB24: the colour word shifted and masked before the emitter's flash
+    uvec3 c = uvec3(aColor.rgb * 255.0 + 0.5);
+    uint w = ((c.r | (c.g << 8) | (c.b << 16)) >> uint(uSplit.z)) & uint(uSplit.w);
+    vSplitColor = vec3(float(w & 255u), float((w >> 8) & 255u), float((w >> 16) & 255u)) / 255.0;
+  }
+  if (uModel && uKind == 0 && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) {
+    vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
+    vSplitColor = clamp(vSplitColor + (uFlash.rgb - vSplitColor) * uFlash.w, 0.0, 1.0);
+  }
   vFront = vColor;
   vBack = vColor;
   if (uModel && uKind != 0) {
@@ -187,7 +204,10 @@ uniform ivec3 uClip;
 // blend mode (bits 0) are drawn additive from the front, and from behind opaque (kind 4) or subtractive (kind 5);
 // with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
 uniform int uKind;
+uniform ivec4 uSplit;  // render mode 6 (see the vertex shader): the part where level − y >= 0 takes vSplitColor
 flat in vec3 vFront;
+in vec3 vSplitColor;
+in float vSplitY;
 flat in vec3 vBack;
 in vec3 vColor;
 in float vModelY;
@@ -209,7 +229,7 @@ void main() {
   int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
   if (uClip.x != 0 && ((float(uClip.y) - vModelY >= 0.0) != (uClip.z >= 0))) discard;
   bool semi = false;
-  vec3 shade = uKind == 0 ? vColor : front ? vFront : vBack;
+  vec3 shade = uKind != 0 ? (front ? vFront : vBack) : uSplit.x != 0 && float(uSplit.y) - vSplitY >= 0.0 ? vSplitColor : vColor;
   vec3 rgb = shade;
   if (uTextured && vTexture.x != 0u) {
     ivec2 uv = ivec2(floor(vUv + 0.001)) & ivec2(255, 127);
@@ -315,7 +335,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
@@ -595,6 +615,8 @@ export class WorldView {
       gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
       gl.uniform3i(u.uClip, d.clip ? 1 : 0, d.clip?.[0] ?? 0, d.clip?.[1] ?? 0);
       gl.uniform1i(u.uKind, d.light ? d.kind : 0);
+      gl.uniform4i(u.uSplit, d.water?.[0] ?? 0, d.water?.[1] ?? 0, d.water?.[2] ?? 0, d.water?.[3] ?? 0);
+      if (d.water?.[0] === 2) gl.uniform3f(u.uSplitRow, d.matrix[1], d.matrix[5], d.matrix[9]);
       if (d.light) {
         if (!this.specLoaded && this.player) {
           // the highlight table (8005C650, 128 bytes), from the executable in the runtime's memory
@@ -621,6 +643,7 @@ export class WorldView {
     gl.uniform1i(u.uFlip, 0);
     gl.uniform3i(u.uClip, 0, 0, 0);
     gl.uniform1i(u.uKind, 0);
+    gl.uniform4i(u.uSplit, 0, 0, 0, 0);
     return crash;
   }
 

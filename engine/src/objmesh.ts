@@ -43,6 +43,13 @@ export interface ObjectDraw {
    * (level − y) xor record[0x16] >= 0). Null for the other modes.
    */
   clip: [level: number, side: number] | null;
+  /**
+   * Render mode 6, objects in water (8003FF14 / 80040FC4): where (level − y) >= 0 the vertex colours are
+   * (colour >> shift) & mask before the emitter (8003FB24 / 80041784); the game splits each triangle at the level
+   * (8003F59C / 80041218) and draws both parts. space 1: y is the model's own height (obj+0x6C = 0, the 8003DEDC
+   * path, level in model units); 2: the height after the object's matrix, in world units (8003FD14).
+   */
+  water: [space: number, level: number, shift: number, mask: number] | null;
   /** Emitter kinds 4 and 5 (gems, crystals, ...): the two light rows in model space, for the shader. */
   light: ModelLight | null;
   /**
@@ -237,6 +244,29 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
       const scaleY = ram.r32(data + 0x18) | 0;
       if (scaleY) clip = [Math.trunc(((height - (ram.r32(obj + 0x64) << 4)) | 0) / scaleY), side];
     }
+    // mode 6 (8003FF14): the same record words, [0x17] the colour mask (obj+0xA4, else 80062A44)
+    let water: [number, number, number, number] | null = null;
+    if (mode === 6) {
+      const own = ram.r32(obj + 0xac) < 0;
+      const height = own ? ram.r32(obj + 0x9c) << 4 : ram.r32(0x80062a3c | 0) | 0;
+      const shift = (own ? ram.r32(obj + 0xa0) : ram.r32(0x80062a40 | 0)) & 31;
+      const mask = own ? ram.r32(obj + 0xa4) : ram.r32(0x80062a44 | 0);
+      const below = (height - (ram.r32(obj + 0x64) << 4)) | 0;
+      if (ram.r32(obj + 0x6c)) {
+        // 800437F4: in world units; the whole object is drawn as it is when level + 362 < 0
+        const level = below >> 12;
+        if (level + 362 >= 0) water = [2, level, shift, mask];
+      } else {
+        // 800437BC: in model units; drawn as it is when the level is under the frame's y offset (800436C8 /
+        // 800436F4: between frames the two offsets averaged)
+        const scaleY = ram.r32(data + 0x18) | 0;
+        const word0 = (f: Uint8Array) => f[0] | (f[1] << 8) | (f[2] << 16) | (f[3] << 24);
+        const frame = svtx.items[fi], next = svtx.items[ni];
+        const offsetY = ni === fi ? word0(frame) >> 16 : ((word0(frame) + word0(next)) | 0) >> 17;
+        const level = scaleY ? Math.trunc(below / scaleY) : 0;
+        if (scaleY && level - offsetY >= 0) water = [1, level, shift, mask];
+      }
+    }
     out.push({
       obj,
       key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}`,
@@ -249,6 +279,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
       mode: drawMode,
       kind,
       clip,
+      water,
       light,
       mirror,
     });

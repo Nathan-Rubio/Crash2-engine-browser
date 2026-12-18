@@ -43,9 +43,10 @@ relative to the camera path's yaw (80060914).
 Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `objmesh.ts`, checked on every SVTX
 frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
-vertex colours, flash colour and one-sided faces. Render modes 1, 12 (reflections) and 19 (Crash's warp-in cut) and
-emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech) ported (section "Object render modes and emitters");
-modes 6, 8 and 10, the screen-space objects (draw kinds 7, 11, 14), sprites and text not yet.
+vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 12 (reflections) and 19
+(Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech) ported (section "Object
+render modes and emitters"); modes 8 and 10, the screen-space objects (draw kinds 7, 11, 14), sprites and text not
+yet.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -66,7 +67,7 @@ g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
 Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
-Next: object render mode 6 (objects in water, 9 levels) and 10 (zones with flag 0x800004), the screen-space objects
+Next: object render mode 10 (zones with flag 0x800004), the screen-space objects
 (draw kinds 7, 11, 14: the warp room's gem and crystal icons); the other zone renderers (0x800004, 0x200, 0x100, 0x40,
 DirnD); camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC /
 FUN_8002001C).
@@ -164,6 +165,7 @@ FUN_8002001C).
 | 8003E118 / 8003F1C8 / 800437D8 / 800454A4 / 8003E940 / 80045878 | model_draw_cut / model_draw_cut_between / model_cut_level / model_tri_cut / model_cut_edge / model_cut_piece_emit | render mode 19 (and 8 with 8003E4FC): the cut at a height (asm, not yet commented in Ghidra) |
 | 80040168 / 800417B0 / 800434EC | model_draw_mirror / model_draw_mirror_between / model_mirror_prep | render mode 12: each triangle mirrored at a height, then itself (asm) |
 | 80043310 / 800432F4 | model_cut_prep / model_water_prep | prep of modes 8 and 19 / mode 6: record words 0x15-0x17 to scratch 292 / 300 / 304 (asm) |
+| 8003FF14 / 80040FC4 / 8003DEDC / 8003EF8C / 8003F59C / 80041218 / 8003FB24 / 80041784 / 800437BC / 800437F4 / 8003FD14 | model_draw_water / model_draw_water_between / model_water_local / model_water_local_between / model_tri_water / model_tri_water_world / model_water_piece / model_water_piece_world / model_water_level / model_water_level_world / model_vertex_world | render mode 6: objects in water (asm) |
 | 8004351C / 8004075C / 80040948 | model_lit_setup / model_tri_emit_lit / model_tri_emit_lit2 | emitter kinds 4 and 5: lit per polygon, additive front faces (asm) |
 | 80041B80 | model_tri_emit_onscreen | emitter kind 3: kind 0 plus a cull of polygons wholly off one screen edge (asm) |
 | 800445B8 / 800446F0 / 800447DC / 80043090 | obj_transform_lit / obj_transform_lit_y / obj_transform_lit_fade / obj_matrix_screen | draw-time transforms (table 8005B690) that also turn the light vectors; 80043090 the screen-space matrix (asm) |
@@ -1085,7 +1087,7 @@ handlers of an earlier one):
 
 | Flag | Reads | Setup / tri / quad / tri emit / quad emit | Levels | Ported |
 |---|---|---|---|---|
-| 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | the values (2026-12-18); mode 6 itself no |
+| 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | yes (2026-12-18): render mode 6 |
 | 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | the values (2026-12-18), read by mode 12 for Crash |
 | 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
 | 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
@@ -1284,9 +1286,28 @@ p2, 8006CCE4 = p0.
 these objects sit in front of the camera. In the warp room (level 02) the gem and crystal icons that show at a level
 portal are such objects; the engine draws them at their raw positions near the world origin.
 
-**Not yet:** mode 6 (8003FF14 / 80040FC4: a separate path when obj+0x6C is 0 (8003DEDC), a water height from scratch
-292 (800437F4: ((292 − obj.y·16) >> 12) + 362), world-space vertices (8003FD14) and a per-triangle splitter 80041218,
-probably the under-water part tinted; 12,387 draws in the test, levels 02 0A 0D 19 1D 1E 20-23 25), mode 10 (prep
+**Mode 6: objects in water** (8003FF14 same frame / 80040FC4 between frames; prep 800432F4 puts record words 0x15 /
+0x16 / 0x17 in scratch 292 / 300 / 304: the water height (<< 4), a shift and a colour mask, from the object when
+obj+0xAC bit 31 is set (obj+0x9C << 4, obj+0xA0, obj+0xA4), else from the zone's property 0x186 (80062A3C / A40 /
+A44)). Each triangle is split at the water level like mode 19's cut, and both parts are drawn; the corners of the part
+where level − y >= 0 have their colour words turned into (colour >> shift) & mask before the emitter (so before the
+flash colour), by 8003FB24 / 80041784. Two ways to the level:
+- obj+0x6C (the x turn) is 0: in model space (8003DEDC / 8003EF8C). Level = (scratch 292 − obj.y·16) / scale y
+  (800437BC; scratch 252 is obj.y, written by 80043110), against the decoded vertices' y (8003DD14). When the level is
+  under the frame's y offset (frame +2; between frames the two offsets averaged, 800436F4) the object is drawn as in
+  mode 1 (the jump to 8003E36C / 8003F41C).
+- obj+0x6C is not 0: in world units. Level = (scratch 292 − obj.y·16) >> 12 (800437F4), against the vertex's y after
+  the object's matrix (8003FD14 decodes the vertex and turns it with the matrix of the data block, loaded as the GTE
+  light matrix (8003FF78), then the camera's rotation is set again (80043074 / 80043110)). Drawn as in mode 1 when
+  level + 362 < 0. Per triangle 80041218 (splits with 80041600 / 8004164C), the same as 8003F59C.
+On the disc the zone values are shift 0 and mask FFFFFF (no change) except the sewers 0A and 23: shift 1, mask
+7F7F7F, so what is under the water is drawn at half brightness (Crash wading in the sewer water). In the engine:
+ObjectDraw.water (`objmesh.ts`), the shader picks the shifted colour where (level − y) >= 0 (`uSplit`, `uSplitRow`);
+that is the same as the game's split, the colours being interpolated linearly either way. In `test/objects.ts`' 300
+frames on the water levels, 1,934 draws took the model-space level and none the world-space one (the turned
+objects in 0A, 0D and 23 were above the water then), so the world-space way is not checked against a real draw.
+
+**Not yet:** mode 10 (prep
 80043324: a fade of word 0x10 by height, held to 3072 for Crash; 4,115 draws), mode 8's 8003E4FC (not seen), emitter
 kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
 
