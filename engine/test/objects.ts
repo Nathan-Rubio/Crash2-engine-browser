@@ -7,14 +7,19 @@
 //    right, cross every 40 frames); every object the runtime queues for drawing (runtime.drawn) gives a frame, model
 //    and matrix (objmesh.ts objectDraws), its mesh builds with every texture page in the level, and its matrix is
 //    finite and not all zero. The player object must be drawn whenever it has an animation (in the menu and title
-//    levels it is a WinOC / TitOC object with none). Counts the render modes (obj+0x121) and emitter kinds (obj+0x122) seen, since only mode 1
-//    and kind 0 are ported, and the matrix builders that are not.
+//    levels it is a WinOC / TitOC object with none). Every draw in render mode 19 has its cut height, every one in
+//    mode 12 its mirror height, every emitter kind 4 / 5 draw its light rows (a draw kind whose transform loads them);
+//    lit meshes build too. Counts the render modes (obj+0x121) and emitter kinds (obj+0x122) not ported yet (modes
+//    6, 8, 10; kinds 1, 2), and the matrix builders that are not.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { decodeModelFrame, modelHeader } from "../src/objmodel.ts";
 import { buildModelMesh, objectDraws } from "../src/objmesh.ts";
 import { Player, PAD } from "../src/player.ts";
+import { levelId, spawns } from "../src/nsd.ts";
+import { GameCamera, readZones } from "../src/gamecamera.ts";
+import { Trig } from "../src/trig.ts";
 import { knownFault } from "./known.ts";
 
 const [dir, ...wanted] = process.argv.slice(2);
@@ -23,6 +28,7 @@ if (!dir) {
   process.exit(2);
 }
 const exe = new Uint8Array(readFileSync(join(dir, "SCUS_941.54")));
+const trig = new Trig(exe);
 const files: string[] = [];
 const walk = (d: string) => {
   for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -88,7 +94,13 @@ for (const f of files) {
 
   // 2. what the runtime draws
   const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
-  const player = new Player(nsf, new Uint8Array(readFileSync(f.replace(/NSF$/i, "NSD"))), exe);
+  // with the game camera, as the page runs it, so the zone's object render settings (FUN_80020A24) are in memory
+  const nsd = new Uint8Array(readFileSync(f.replace(/NSF$/i, "NSD")));
+  const zones = readZones(nsf);
+  const spawn = spawns(nsd)[0];
+  let cam: GameCamera | null = spawn && zones.has(spawn.zone) ? new GameCamera(zones, trig, levelId(nsd)) : null;
+  if (cam && !cam.start(spawn.zone, spawn.path)) cam = null;
+  const player = new Player(nsf, nsd, exe, cam ?? undefined);
   if (!player.alive) {
     console.log(`${id}: no player`);
     continue;
@@ -99,14 +111,19 @@ for (const f of files) {
   const built = new Set<string>();
   for (let n = 0; n < 300; n++) {
     const held = (n < 150 ? PAD.up : PAD.right) | (n % 40 < 8 ? PAD.cross : 0);
-    player.frame(held, null, 0);
+    if (cam && player.cameraFollows) cam.update(player.position());
+    player.frame(held, cam?.zone?.eid ?? null, cam?.steerYaw ?? 0, cam);
     if (rt.ram.r32(player.object + 0xe8)) animated++;
     for (const d of objectDraws(rt.ram, nsf, rt.drawn)) {
       drawn++;
       if (d.obj === player.object) crash++;
       const key = `mode ${d.mode} kind ${d.kind}`;
-      modes.set(key, (modes.get(key) ?? 0) + 1);
       kinds.add(key);
+      // ported: modes 1, 12, 19; kinds 0, 3 (kind 0 with an off-screen cull), 4, 5
+      if (![1, 12, 19].includes(d.mode) || ![0, 3, 4, 5].includes(d.kind)) modes.set(key, (modes.get(key) ?? 0) + 1);
+      if (d.mode === 19 && !d.clip) bad(`${id} ${d.key}: mode 19 without a cut height`);
+      if (d.mode === 12 && d.mirror === null) bad(`${id} ${d.key}: mode 12 without a mirror height`);
+      if ((d.kind === 4 || d.kind === 5) && !d.light) bad(`${id} ${d.key}: kind ${d.kind} without light rows (draw kind ${rt.ram.u8at(d.obj + 0x120)})`);
       const m = d.matrix;
       if (![...m].every(Number.isFinite) || [0, 1, 2, 4, 5, 6, 8, 9, 10].every((k) => m[k] === 0)) bad(`${id} ${d.key}: matrix ${[...m].slice(0, 11).map((v) => v.toFixed(3)).join(" ")}`);
       if (built.has(d.key)) continue;
@@ -114,7 +131,7 @@ for (const f of files) {
       const decoded = decodeModelFrame(d.model, d.frame, d.next);
       const real = decoded.problems.filter((p) => !p.includes("header says"));
       if (real.length) bad(`${id} ${d.key}: ${real.slice(0, 2).join("; ")}`);
-      const mesh = buildModelMesh(d.model, decoded, layers);
+      const mesh = buildModelMesh(d.model, decoded, layers, d.light !== null);
       if (mesh.missingPages) bad(`${id} ${d.key}: ${mesh.missingPages} texture pages not in the level`);
       if (mesh.skipped) bad(`${id} ${d.key}: ${mesh.skipped} triangles with textures out of range`);
     }
@@ -130,7 +147,7 @@ for (const f of files) {
   console.log(`${id}: ${drawn} object draws in 300 frames (player ${who} ${crash}${animated ? "" : ", no animation"}), ${built.size} frames built, ${[...kinds].join(", ")}`);
 }
 console.log(`\n${frames} animation frames decoded (${triangles} triangles); ${drawnTotal} object draws, Crash drawn in ${levelsWithCrash} levels`);
-console.log("render modes / emitter kinds drawn (only mode 1, kind 0 ported):", [...modes].map(([k, v]) => `${k}: ${v}`).join("; "));
+console.log("render modes / emitter kinds not ported yet:", modes.size ? [...modes].map(([k, v]) => `${k}: ${v}`).join("; ") : "none");
 if (missing.size) console.log("matrix builders not ported:", [...missing].map(([k, v]) => `${k} x${v}`).join("; "));
 console.log(problems ? `${problems} problems` : "no problems");
 process.exit(problems ? 1 : 0);

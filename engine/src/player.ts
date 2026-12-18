@@ -123,7 +123,12 @@ export class Player {
   }
 
   /** One game frame: the pad, the camera's zone and yaw, then every object (gool_update_all). */
-  frame(held: number, zoneEid: number | null, steerYaw: number, camera: { position: number[]; rotation: number[] } | null = null): void {
+  frame(
+    held: number,
+    zoneEid: number | null,
+    steerYaw: number,
+    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][] } | null = null,
+  ): void {
     if (!this.obj) return;
     const rt = this.rt;
     if (zoneEid !== null) rt.ram.w32(G.currentZone, this.zone(zoneEid));
@@ -135,6 +140,8 @@ export class Player {
         rt.ram.w32((0x800607f4 | 0) + 4 * a, camera.position[a]);
         rt.ram.w32((0x80060800 | 0) + 4 * a, camera.rotation[a]);
       }
+      // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
+      for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
     }
     rt.physics.setPad(held);
     rt.frame();

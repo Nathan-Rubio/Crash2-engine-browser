@@ -43,7 +43,9 @@ relative to the camera path's yaw (80060914).
 Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `objmesh.ts`, checked on every SVTX
 frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
-vertex colours, flash colour and one-sided faces. Render mode 1 only; sprites and text not yet.
+vertex colours, flash colour and one-sided faces. Render modes 1, 12 (reflections) and 19 (Crash's warp-in cut) and
+emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech) ported (section "Object render modes and emitters");
+modes 6, 8 and 10, the screen-space objects (draw kinds 7, 11, 14), sprites and text not yet.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -64,8 +66,10 @@ g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
 Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
-Next: the other zone renderers (0x800004, 0x200, 0x100, 0x40, DirnD) and object render modes 6, 8, 12, 19 with the
-emitter kinds; camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
+Next: object render mode 6 (objects in water, 9 levels) and 10 (zones with flag 0x800004), the screen-space objects
+(draw kinds 7, 11, 14: the warp room's gem and crystal icons); the other zone renderers (0x800004, 0x200, 0x100, 0x40,
+DirnD); camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC /
+FUN_8002001C).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -83,7 +87,7 @@ emitter kinds; camera modes 4, 8, 10 and the special follow modes; zone activati
 | 8002EE48 | level_preload_common_gool | right after nsf_open: GOOL map slots 0, 5, 0x1D, 0x22, 3, 4, 9 (not in levels 0x28, 0x29, 0x3B, 0x3C) |
 | 80049254 | sprintf | |
 | 80011E24 | world_render_set_default_handlers | fills the render mode struct 80062A18 (+0x14..+0x20) with 80042420 / 800426A0 / 80042548 / 80042818 |
-| 80020A24 | world_render_mode_from_zone? | sets the other render modes from the zone's flags (camera property 0x185) |
+| 80020A24 | world_render_mode_from_zone? | sets the other render modes from the zone's flags (camera property 0x185); 800214D0 is inside it (the 0x20 branch), not a function |
 | 80016F44 | entry_textures_patch(entry, ?, eid) | runs texture_records_patch for each of an entry's texture records |
 | 80017198 | wgeo_on_load | WGEO handler slot 3: `entry_textures_patch(entry, 1, 0x6396347F)` |
 | 80018474 | texture_records_patch(record, pages) | fills in each record's VRAM bits from its page's VRAM descriptor (see "World geometry") |
@@ -157,6 +161,13 @@ emitter kinds; camera modes 4, 8, 10 and the special follow modes; zone activati
 | 800289C4 / 80028968 / 8002890C | object_set_light / light_from_code / object_set_shade | object light +0x22 and shade +0x118 (not yet set in Ghidra) |
 | 80025FDC / 8002609C / 800260F4 | camera_message_post / camera_messages_run / camera_message_process | opcode 0x48's camera messages (not yet set in Ghidra) |
 | 8003EBC4 | model_tri_emit_default | emitter kind 0: NCLIP, colours, flash (DPCT), GPU 0x30/0x34/0x36 (asm, commented in Ghidra) |
+| 8003E118 / 8003F1C8 / 800437D8 / 800454A4 / 8003E940 / 80045878 | model_draw_cut / model_draw_cut_between / model_cut_level / model_tri_cut / model_cut_edge / model_cut_piece_emit | render mode 19 (and 8 with 8003E4FC): the cut at a height (asm, not yet commented in Ghidra) |
+| 80040168 / 800417B0 / 800434EC | model_draw_mirror / model_draw_mirror_between / model_mirror_prep | render mode 12: each triangle mirrored at a height, then itself (asm) |
+| 80043310 / 800432F4 | model_cut_prep / model_water_prep | prep of modes 8 and 19 / mode 6: record words 0x15-0x17 to scratch 292 / 300 / 304 (asm) |
+| 8004351C / 8004075C / 80040948 | model_lit_setup / model_tri_emit_lit / model_tri_emit_lit2 | emitter kinds 4 and 5: lit per polygon, additive front faces (asm) |
+| 80041B80 | model_tri_emit_onscreen | emitter kind 3: kind 0 plus a cull of polygons wholly off one screen edge (asm) |
+| 800445B8 / 800446F0 / 800447DC / 80043090 | obj_transform_lit / obj_transform_lit_y / obj_transform_lit_fade / obj_matrix_screen | draw-time transforms (table 8005B690) that also turn the light vectors; 80043090 the screen-space matrix (asm) |
+| 80043270 / 80042FD0 / 80043074 / 80041A78 | angle_cos_sin / gte_rot_times / gte_set_rot / isqrt | helpers of the above (asm) |
 | 80043554 | model_flash_setup | kind 0 setup: IR0 = flash amount, far colour = flash colour << 4 (asm, commented in Ghidra) |
 | 80018194 | mat3_apply | s16 3×3 matrix × vector >> 12; Ghidra runs its body on into 80018290 (zone_worlds_resolve, commented there, not yet its own function) |
 
@@ -1074,8 +1085,8 @@ handlers of an earlier one):
 
 | Flag | Reads | Setup / tri / quad / tri emit / quad emit | Levels | Ported |
 |---|---|---|---|---|
-| 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | no |
-| 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | no |
+| 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | the values (2026-12-18); mode 6 itself no |
+| 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | the values (2026-12-18), read by mode 12 for Crash |
 | 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
 | 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
 | 0x800004 | ACC = 10, ADC = 0x12 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | no |
@@ -1193,9 +1204,91 @@ list), as `GoolRuntime.zone()` does: before 2026-12-16 the page and the collisio
 `resolve()`, so entity_path_eval found no zone origin and their objects (fireflies, the warp-in gate) started near
 (0, 0, 0). With that fixed, the level start plays Crash's warp-in.
 
-**Not yet:** render modes other than 1 and emitters other than 0 (water, glows and the like), the box screen test
-80041D14 (everything queued is drawn), sprites and text (animation kinds 2, 4, 5), and the zone render setups other
-than FUN_80020A24 (FUN_800214D0 sets 8 / 0xC).
+**Not yet:** render modes 6, 8 and 10 and emitter kinds 1 and 2 (section "Object render modes and emitters"), the
+box screen test 80041D14 (everything queued is drawn), sprites and text (animation kinds 2, 4, 5). (An earlier note
+here said FUN_800214D0 sets modes 8 / 0xC: 800214D0 is inside FUN_80020A24, its flag 0x20 branch, and the 8 / 0xC go
+to 80062AE4 / 80062AE0, not to the object render mode.)
+
+## Object render modes and emitters (2026-12-18)
+
+Checked with `engine/test/objects.ts` on every level (now run with the game camera, so the zone's object settings are
+in memory) and in the browser (levels 0F, 02, 09, 11).
+
+**Tables** (all indexed by the mode obj+0x121, else the zone default 80062ACC): draw routine 8005B708[mode] (same
+frame) and 8005B70C[mode] (between frames), prep 8005B75C[mode] / 8005B760[mode] (the tables overlap by one word, so
+neighbouring modes share entries). Modes on the disc: 1 (default), 6 (zone flag 1), 10 (flag 0x800004), 12, 19, 8
+(none seen). Prep: 1 → `jr ra`; 6 → 800432F4 (record words 0x15 / 0x16 / 0x17 to scratch 292 / 300 / 304); 8 and 19 →
+80043310 (0x15 → 292, 0x16 → 300); 12 → 800434EC (record word 0x14 & 0xFFFE << 16 to 116); 10 → 80043324.
+gool_object_render (8001ABF8, 8001B5F0-8001B6C4) fills record words 0x15-0x17 for modes 6, 8 and 19 from the object
+when obj+0xAC bit 31 is set (obj+0x9C << 4, obj+0xA0, obj+0xA4), else from the zone (80062A3C / A40 / A44, property
+0x186 under flag 1); for mode 12 word 0x14 (below). Emitter kinds 4 and 5 force mode 1 (8001AFF4).
+
+**Mode 19 (and 8): a cut at a height** (8003E118 / 8003F1C8 store the per-polygon routine 800454A4 in scratch 304;
+mode 8's 8003E128 / 8003F1D8 store 8003E4FC, not looked at). 800437D8: level = (scratch 292 − obj.y·16) / scale y
+(data block +0x18; 32-bit subtract, signed divide), in model units. Per vertex d = level − y (the decoded vertex's
+high half). 800454A4 sorts the triangle by the signs of the three d's; a triangle across the height is split at it
+(8003E940 places the new vertex at y = level, x/z/UV interpolated in 16.16), and each piece is sent to the kind's
+emitter by 80045878 only when d (of an original corner of that piece) xor scratch 300 is >= 0. So the kept part is
+where level − y has the sign of record word 0x16. Used by Crash's warp-in (Cwa0V, obj+0x121 = 19, obj+0xAC bit 31,
+obj+0x9C the rising height, obj+0xA0 = 0): he is drawn from the feet up (level 0F: from 127 to 435 against a model
+0-450 high, over about 60 frames). In the engine: `objmesh.ts` ObjectDraw.clip, and the fragment shader drops the
+fragments on the other side (`uClip`), which is the same as the split.
+
+**Mode 12: reflections** (80040168 / 800417B0). Every triangle is sent twice: first with each vertex's y replaced by
+H − y (scratch 116 = H << 16, from record word 0x14 & 0xFFFE), the facing bit 238(v1) ^ 0x8000 and the depth base 248
+(deeper than the object's 244), then as it is. gool_object_render: H = (floor − obj.y) · 32 / the model's scale y
+(TGEO header +4, not the object's scale), floor = obj+0xFC; for Crash (g_player 8005F38C) the zone's ice height
+8006CCE4 under flag 0x1000 when the zone's +0x29C lacks 0x800 and both obj.y and obj+0x13C are within 0x3200 of it,
+else Crash is drawn in mode 1; record word 0x13 = obj+0x118 − 200. Seen: level 11's penguins and seals (H = 0, mirrored
+at their feet) and one object in 1C. In the engine: ObjectDraw.mirror; the view draws the mirrored copies after the
+sky and before the world (`worldview.ts` drawObjects), so the ice's solid texels hide them and its see-through texels
+blend over them, as the deeper depth slot does in the game.
+
+**Emitter kind 3** (80041B80): kind 0 plus a cull of polygons whose three screen corners are all off one edge (x
+outside 0-511 or y outside 0-216, the test against 0x00D90200 at 80041BF0). Nothing visible changes; drawn as kind 0.
+
+**Emitter kinds 4 and 5: lit polygons** (8004075C / 80040948; setup 8004351C: RGBC = 0, far colour = the flash colour
+<< 4, scratch 236 = record word 0x10). One colour per polygon from the normal in its first corner's colour word
+(signed bytes << 5): IR1 = light row 1 · n, IR3 = row 3 · n (MVMVA sf = 1 on the light matrix); brightness = ((IR1 +
+4096) · 7 + 8192) >> 4, >> 1 more from behind, less record word 0x10 & 0xFFFF (obj+0x26), held at 0; DPCS from black
+toward the flash colour by it; plus highlight table 8005C650[|IR3 >> 3| − 384] (0 below 384, entry 127 past it; >> 3
+from behind), each byte held to 255. Front/back is the sign of NCLIP xor bit 31 of word 0x10 (mirrored) xor command bit
+29, the same test as kind 0. GPU: kind 4 sends 0x26 (semi, blend mode 1 additive) for front faces whose texture's
+blend bits (record word 1 bits 21-22) are 0, else 0x24 (no blending); it never culls. Kind 5: blend bits 0 → front
+additive, back subtractive (mode 2); other bits → 0x24, and one-sided (command bit 28) back faces dropped. These
+emitters read the texture record without checking the polygon has one: an untextured polygon (one in level 09's
+NGb9G) gets the 4 bytes before the model's records; the engine draws it untextured.
+The light rows: gool_object_render (8001B014-8001B47C) puts light obj+0x2E/30/32 in record words 0x14/0x15 and a half
+vector in 0x16/0x17. Eye: for draw kinds 0x0A and 0x0F the direction to the camera ((g_cameraPos − obj.pos) >> 8,
+normalised to 4096 by isqrt 80041A78; 0 when at the camera), else (−0xB50, 0, 0xB50). Kind 5 turns both through the
+matrix at obj+0x84..0xA4: (x·[90] + y·[94] + z·[98], x·[9C] + y·[A0] + z·[A4], x·[84] + y·[88] + z·[8C]) >> 18. Half
+= (eye.x + light.x, eye.y + light.y + light.z, eye.z): the game adds the light's z to y and leaves z the eye's
+(8001B384-8001B394), kept. Normalised to 4096 (0 when zero). The draw-time transform (table 8005B690 by draw kind
+obj+0x120) turns both into model space with MVMVA through a rotation built by 80043270 (cos/sin from the quarter table
+8005BCB0) and 80042FD0 (R × M by columns): 800446F0 (draw kinds 11, 14) Ry(−obj+0x70); 800445B8 (10; 15 through
+800447DC, which also fades word 0x10 by depth) Ry(−obj+0x74) · Rx(−obj+0x6C) · Ry(obj+0x74 − obj+0x70). Row 1 = the
+first vector (L11-L13; L21 gets IR3's sign), row 3 = the half vector (L31-L33). Seen: gems and crystals (kind 4, draw
+kinds 10 and 14), N. Gin's mech in level 09 (kind 5, draw kind 10). Before this port the mech was drawn with its
+normals as colours (green, pink and cyan). In the engine: ObjectDraw.light (`objmesh.ts` modelLight), lit meshes carry
+the first corner's colour word in every corner and sit in the "mixed" group (drawn in every pass), and the shader
+picks the side's colour and blending (`uKind`, `uLightRow1/3`, `uLightFar`, `uLightAmount`, `uSpec`).
+
+**Zone object settings** (FUN_80020A24's object side, now written into the runtime's memory each frame before the
+objects run, `gamecamera.ts` objectSettings via `player.ts` frame): 80062AD8 / 8006CD4C flags; 80062ACC = 1, 6 under
+flag 1 with property 0x186, 10 under 0x800004; property 0x186: 80062A3C = p0 << 4, A40 = p2, A44 = p1, AD0 = p3, AD4 =
+p4, 8006CD48 = p0 (without it 8006CD48 = 0x80000000, AD0 = AD4 = 0); flag 0x1000: property 0x297 → AD0 = p1, AD4 =
+p2, 8006CCE4 = p0.
+
+**Screen-space objects** (not ported): draw kind 14's transform 800446F0 (and 7's 80044594) builds its matrix with
+80043090, which scales the object matrix's y and z rows by 160/256 and negates them, and loads no camera translation:
+these objects sit in front of the camera. In the warp room (level 02) the gem and crystal icons that show at a level
+portal are such objects; the engine draws them at their raw positions near the world origin.
+
+**Not yet:** mode 6 (8003FF14 / 80040FC4: a separate path when obj+0x6C is 0 (8003DEDC), a water height from scratch
+292 (800437F4: ((292 − obj.y·16) >> 12) + 362), world-space vertices (8003FD14) and a per-triangle splitter 80041218,
+probably the under-water part tinted; 12,387 draws in the test, levels 02 0A 0D 19 1D 1E 20-23 25), mode 10 (prep
+80043324: a fade of word 0x10 by height, held to 3072 for Crash; 4,115 draws), mode 8's 8003E4FC (not seen), emitter
+kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 

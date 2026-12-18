@@ -896,6 +896,33 @@ export class GameCamera {
   private waterArgs: [number, number] = [0, 0];
   private cueArgs: [number, number, number] = [0, 0, 0];
 
+  /**
+   * The objects' side of FUN_80020A24, written to the runtime's memory before the objects run (camera_setup_matrices
+   * comes before gool_update_all in main_loop): the zone flags (80062AD8, also 8006CD4C); the default object render
+   * mode 80062ACC = 1, 6 under flag 1 with property 0x186, 10 under 0x800004; property 0x186's values (80062A3C =
+   * p0 << 4, A40 = p2, A44 = p1, AD0 = p3, AD4 = p4, 8006CD48 = p0; without it 8006CD48 = 0x80000000 and AD0 = AD4 =
+   * 0, the others kept); under flag 0x1000 property 0x297 (AD0 = p1, AD4 = p2, 8006CCE4 = p0, the ice height).
+   * Returns [address, value] pairs.
+   */
+  objectSettings(): [number, number][] {
+    const at = this.progress;
+    const read = (id: number) => (this.settings ? find(this.settings, id, at, 0, 0)?.values ?? null : null);
+    const flags = (read(0x185)?.[0] ?? 0) | 0;
+    const out: [number, number][] = [[0x80062ad8 | 0, flags], [0x8006cd4c | 0, flags]];
+    let mode = 1;
+    const p = flags & 1 ? read(0x186) : null;
+    if (p && p.length >= 5) {
+      mode = 6;
+      out.push([0x80062a3c | 0, p[0] << 4], [0x80062a40 | 0, p[2] | 0], [0x80062a44 | 0, p[1] | 0]);
+      out.push([0x80062ad0 | 0, p[3] | 0], [0x80062ad4 | 0, p[4] | 0], [0x8006cd48 | 0, p[0] | 0]);
+    } else out.push([0x8006cd48 | 0, 0x80000000 | 0], [0x80062ad0 | 0, 0], [0x80062ad4 | 0, 0]);
+    const ice = flags & 0x1000 ? read(0x297) : null;
+    if (ice && ice.length >= 3) out.push([0x80062ad0 | 0, ice[1] | 0], [0x80062ad4 | 0, ice[2] | 0], [0x8006cce4 | 0, ice[0] | 0]);
+    if (flags & 0x800004) mode = 10;
+    out.push([0x80062acc | 0, mode]);
+    return out;
+  }
+
   /** The game's sine (table 8005BCB0) at 0, 64, ..., 1024: the 16 steps of a quarter turn the water wave uses. */
   waveSines(): number[] {
     return Array.from({ length: 17 }, (_, i) => this.trig.sin(64 * i));

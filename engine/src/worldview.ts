@@ -13,7 +13,7 @@ import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player } from "./player.ts";
-import { objectMesh } from "./objmesh.ts";
+import { objectMesh, type ObjectDraw } from "./objmesh.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
@@ -46,7 +46,17 @@ uniform int uWaterSin[17];  // the game's sine at 0, 64, ..., 1024
 uniform uint uWaterColor;   // g[136] (8006CD90) & 0xFFFFFF, r in the low byte; 0 = none
 uniform ivec3 uFarColor;    // RFC, GFC, BFC as colour bytes
 uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000: the amount (IR0) in x
+// emitter kinds 4 and 5 (objmesh.ts ModelLight, 8004075C / 80040948): 0 for the others
+uniform int uKind;
+uniform ivec3 uLightRow1;   // light matrix rows 1 and 3 in model space
+uniform ivec3 uLightRow3;
+uniform ivec3 uLightFar;    // the flash colour bytes (far colour, setup 8004351C)
+uniform int uLightAmount;   // obj+0x26, taken off the brightness
+uniform ivec4 uSpec[32];    // the highlight table at 8005C650, four bytes to an entry
 out vec3 vColor;
+flat out vec3 vFront;       // lit kinds: the polygon's colour seen from the front and from behind
+flat out vec3 vBack;
+out float vModelY; // a model's own height (model units), for the clip of render modes 19 and 8
 flat out uint vOneSided;
 out vec2 vUv;
 flat out uvec4 vTexture; // page layer + 1 (0 = untextured), colour mode | column << 2, CLUT x, CLUT row
@@ -79,8 +89,22 @@ vec3 depthCue(vec3 rgb, int ir0) {
   return vec3(clamp(mac >> 4, 0, 255)) / 255.0;
 }
 
+// The lit kinds' colour for one side: brightness ((IR1 + 4096) · 7 + 8192) >> 4 (>> 5 behind) less the flash
+// amount, held at 0, as IR0 for DPCS from black (RGBC = 0) toward the far colour; plus the highlight
+// table[|IR3 >> 3| − 384] (nothing below 384, the last entry past 511; >> 3 behind), each byte held to 255
+vec3 litColor(int ir1, int ir3, bool back) {
+  uint b = uint((ir1 + 4096) * 7 + 8192) >> (back ? 5u : 4u);
+  int ir0 = max(int(b) - uLightAmount, 0);
+  ivec3 c = clamp(((uLightFar << 4) * ir0 >> 12) >> 4, 0, 255);
+  int t = abs(ir3 >> 3) - 384;
+  int spec = t < 0 ? 0 : uSpec[min(t, 127) >> 2][min(t, 127) & 3];
+  if (back) spec >>= 3;
+  return vec3(min(c + spec, 255)) / 255.0;
+}
+
 void main() {
   vec3 position = aPosition;
+  vModelY = aPosition.y;
   vColor = aColor.rgb;
   // world vertices carry y bits 2-3 in the colour's fourth byte (worldmesh.ts)
   uint marks = uModel ? 0u : uint(aColor.a * 255.0 + 0.5);
@@ -97,7 +121,17 @@ void main() {
   }
   if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
   vOneSided = uModel ? aTexture >> 31 : 0u;
-  if (uModel && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
+  if (uModel && uKind == 0 && (aTexture & 0x40000000u) == 0u && uFlash.w != 0.0) vColor = clamp(vColor + (uFlash.rgb - vColor) * uFlash.w, 0.0, 1.0);
+  vFront = vColor;
+  vBack = vColor;
+  if (uModel && uKind != 0) {
+    // the normal: the colour word's signed bytes << 5, through the light matrix (MVMVA sf = 1, held to 16 bits)
+    ivec3 n = ((ivec3(aColor.rgb * 255.0 + 0.5) << 24) >> 24) << 5;
+    int ir1 = clamp((uLightRow1.x * n.x + uLightRow1.y * n.y + uLightRow1.z * n.z) >> 12, -0x8000, 0x7fff);
+    int ir3 = clamp((uLightRow3.x * n.x + uLightRow3.y * n.y + uLightRow3.z * n.z) >> 12, -0x8000, 0x7fff);
+    vFront = litColor(ir1, ir3, false);
+    vBack = litColor(ir1, ir3, true);
+  }
   uint texture = aTexture & 0xfffu;
   uint corner = (aTexture >> 12) & 3u;
   uint base = uModel ? (aTexture >> 14) & 0xffffu : aTexture >> 14;
@@ -145,7 +179,18 @@ uniform usampler2DArray uPages;
 uniform bool uTextured;
 uniform int uMode;     // -1: the solid pass; 0-2: the semi-transparent texels of polygons in that blend mode
 uniform bool uFlip;    // a mirrored object: the other winding is the front
+// render modes 19 and 8 (objmesh.ts clip): x = 1 to cut, y = the height in model units, z = the side kept (the
+// sign of record[0x16]); the game splits each triangle at the height (800454A4, 8003E940), which keeps exactly the
+// points where (height − y) has that sign
+uniform ivec3 uClip;
+// emitter kinds 4 and 5: the colour and blending go by the side facing the camera. Polygons whose texture has no
+// blend mode (bits 0) are drawn additive from the front, and from behind opaque (kind 4) or subtractive (kind 5);
+// with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
+uniform int uKind;
+flat in vec3 vFront;
+flat in vec3 vBack;
 in vec3 vColor;
+in float vModelY;
 flat in uint vOneSided;
 in vec2 vUv;
 flat in uvec4 vTexture;
@@ -159,9 +204,13 @@ void main() {
   // one-sided model polygons: drawn only from the front (the emitter's NCLIP test, 8003EBC4). After the model's
   // vertex order (objmesh.ts) the front is clockwise in GL's terms, so GL's front-facing side is the one dropped;
   // a mirrored object turns its winding over on screen, and so does the test.
-  if (vOneSided != 0u && gl_FrontFacing != uFlip) discard;
+  bool front = gl_FrontFacing == uFlip;
+  if (uKind == 0 ? vOneSided != 0u && !front : uKind == 5 && vOneSided != 0u && vBlend != 0 && !front) discard;
+  int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
+  if (uClip.x != 0 && ((float(uClip.y) - vModelY >= 0.0) != (uClip.z >= 0))) discard;
   bool semi = false;
-  vec3 rgb = vColor;
+  vec3 shade = uKind == 0 ? vColor : front ? vFront : vBack;
+  vec3 rgb = shade;
   if (uTextured && vTexture.x != 0u) {
     ivec2 uv = ivec2(floor(vUv + 0.001)) & ivec2(255, 127);
     uint mode = vTexture.y & 3u;
@@ -176,10 +225,10 @@ void main() {
       px = halfAt(column + uv.x, uv.y);
     }
     if (px == 0u) discard; // colour 0 is see-through
-    semi = vBlend != 3 && (px & 0x8000u) != 0u; // only texels with the top bit set are blended
-    rgb = vec3(px & 31u, (px >> 5) & 31u, (px >> 10) & 31u) / 31.0 * vColor * (255.0 / 128.0);
+    semi = blend != 3 && (px & 0x8000u) != 0u; // only texels with the top bit set are blended
+    rgb = vec3(px & 31u, (px >> 5) & 31u, (px >> 10) & 31u) / 31.0 * shade * (255.0 / 128.0);
   }
-  if (uMode < 0 ? semi : !semi || vBlend != uMode) discard;
+  if (uMode < 0 ? semi : !semi || blend != uMode) discard;
   color = vec4(min(rgb, 1.0), 1.0);
 }`;
 
@@ -217,6 +266,8 @@ export class WorldView {
   textured = true;
   /** The zones' world renderers (FUN_80020A24); off: the default one everywhere. */
   effects = true;
+  /** The highlight table (uSpec) is sent once: it is the executable's, the same in every level. */
+  private specLoaded = false;
   readonly position = [0, 0, 0];
   yaw = 0;
   pitch = 0;
@@ -264,7 +315,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
@@ -528,8 +579,8 @@ export class WorldView {
   }
 
   /** The models of the objects the runtime drew this frame; true if Crash was among them. */
-  private drawObjects(view: Float32Array): boolean {
-    const draws = this.player?.draws() ?? [];
+  private drawObjects(view: Float32Array, all: ObjectDraw[], reflections: boolean): boolean {
+    const draws = reflections ? all.filter((d) => d.mirror !== null) : all;
     if (!draws.length) return false;
     const gl = this.gl;
     const u = this.uniforms;
@@ -541,8 +592,24 @@ export class WorldView {
       else mesh = this.upload(objectMesh(d, this.layers));
       this.objectMeshes.set(d.key, mesh);
       gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
-      gl.uniform1i(u.uFlip, Number(d.mirrored));
-      this.draw(mesh, mul4(view, d.matrix));
+      gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
+      gl.uniform3i(u.uClip, d.clip ? 1 : 0, d.clip?.[0] ?? 0, d.clip?.[1] ?? 0);
+      gl.uniform1i(u.uKind, d.light ? d.kind : 0);
+      if (d.light) {
+        if (!this.specLoaded && this.player) {
+          // the highlight table (8005C650, 128 bytes), from the executable in the runtime's memory
+          const ram = this.player.runtime.ram;
+          gl.uniform4iv(u.uSpec, Int32Array.from({ length: 128 }, (_, i) => ram.u8at((0x8005c650 + i) | 0)));
+          this.specLoaded = true;
+        }
+        gl.uniform3i(u.uLightRow1, ...d.light.row1);
+        gl.uniform3i(u.uLightRow3, ...d.light.row3);
+        gl.uniform3i(u.uLightFar, ...d.light.far);
+        gl.uniform1i(u.uLightAmount, d.light.amount);
+      }
+      // the reflection: y → H − y in model space
+      const model = reflections ? mul4(d.matrix, new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, d.mirror!, 0, 1])) : d.matrix;
+      this.draw(mesh, mul4(view, model));
       if (d.obj === this.player?.object) crash = true;
     }
     while (this.objectMeshes.size > OBJECT_MESHES) {
@@ -552,6 +619,8 @@ export class WorldView {
     }
     gl.uniform1i(u.uModel, 0);
     gl.uniform1i(u.uFlip, 0);
+    gl.uniform3i(u.uClip, 0, 0, 0);
+    gl.uniform1i(u.uKind, 0);
     return crash;
   }
 
@@ -606,8 +675,12 @@ export class WorldView {
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
     const matrix = this.matrix(this.position);
+    const draws = this.objectsShown ? (this.player?.draws() ?? []) : [];
+    // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
+    // floor's solid texels hide them and its see-through ones blend over them
+    this.drawObjects(matrix, draws, true);
     for (const world of shown) if (!world.sky) this.draw(world, matrix);
-    const crash = this.objectsShown ? this.drawObjects(matrix) : false;
+    const crash = this.drawObjects(matrix, draws, false);
     if (this.camera && this.cameraMode !== "free" && this.marker && !crash) {
       gl.uniform1i(u.uTextured, 0);
       gl.uniform1i(u.uRenderer, 0);

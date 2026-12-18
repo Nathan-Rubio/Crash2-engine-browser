@@ -36,6 +36,134 @@ export interface ObjectDraw {
   /** Render mode (obj+0x121, else the zone default) and emitter kind (obj+0x122). */
   mode: number;
   kind: number;
+  /**
+   * Modes 19 and 8 (and the prep 80043310 they share): a cut at a model-space height. level = (record[0x15] −
+   * obj.y·16) / scale y (800437D8), and only the part of each polygon where level − y has the sign of record[0x16]
+   * is drawn (the clip emitter 800454A4 splits each triangle at the height, 8003E940, and 80045878 keeps a piece when
+   * (level − y) xor record[0x16] >= 0). Null for the other modes.
+   */
+  clip: [level: number, side: number] | null;
+  /** Emitter kinds 4 and 5 (gems, crystals, ...): the two light rows in model space, for the shader. */
+  light: ModelLight | null;
+  /**
+   * Render mode 12 (80040168 / 800417B0): each polygon is also drawn mirrored in model space, y → H − y (prep
+   * 800434EC: H = record[0x14] & 0xFFFE), with its facing test turned over (238(v1) ^ 0x8000) and in a deeper
+   * depth slot (248(v1) rather than 244(v1)), before the polygon itself: a reflection on the floor. Null otherwise.
+   */
+  mirror: number | null;
+}
+
+/**
+ * Emitter kinds 4 (8004075C) and 5 (80040948): one colour per polygon from the normal its first corner's colour word
+ * holds (signed bytes << 5): IR1 = row 1 · n and IR3 = row 3 · n through the GTE's light matrix (MVMVA sf = 1),
+ * brightness ((IR1 + 4096) · 7 + 8192) >> 4 (>> 5 from behind) less the flash amount, DPCS from black toward the
+ * flash colour by it, plus a highlight from the table at 8005C650 by |IR3 >> 3| − 384 (>> 3 from behind).
+ */
+export interface ModelLight {
+  /** Light matrix rows 1 and 3 (L11-L13, L31-L33): the record's two vectors turned into model space. */
+  row1: [number, number, number];
+  row3: [number, number, number];
+  /** Record word 0x10 & 0xFFFF (obj+0x26) and the flash colour bytes (record word 0x11, setup 8004351C). */
+  amount: number;
+  far: [number, number, number];
+}
+
+/** 80043270: cos and sin of a 12-bit angle from the game's quarter sine table at 8005BCB0 (1025 halfwords). */
+function cosSin(ram: Ram, angle: number): [number, number] {
+  const t = (k: number) => ram.s16((0x8005bcb0 + 2 * k) | 0);
+  const i = angle & 0x3ff;
+  const a = t(1024 - i), b = t(i);
+  switch ((angle >> 10) & 3) {
+    case 0: return [a, b];
+    case 1: return [-b, a];
+    case 2: return [-a, -b];
+    default: return [b, -a];
+  }
+}
+
+/** The GTE's MVMVA with sf = 1, lm = 0: each row · v >> 12, held to 16 bits. */
+function gteApply(m: number[][], v: number[]): number[] {
+  const sat = (x: number) => (x < -0x8000 ? -0x8000 : x > 0x7fff ? 0x7fff : x);
+  return m.map((r) => sat(Math.floor((r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) / 4096)));
+}
+
+/** 80042FD0: the current rotation times another (columns through MVMVA), as the light rotations chain them. */
+function gteTimes(a: number[][], b: number[][]): number[][] {
+  const cols = [0, 1, 2].map((c) => gteApply(a, [b[0][c], b[1][c], b[2][c]]));
+  return [0, 1, 2].map((r) => [cols[0][r], cols[1][r], cols[2][r]]);
+}
+
+/** 80041A78: the integer square root of an unsigned 32-bit number. */
+function isqrt(n: number): number {
+  n >>>= 0;
+  let r = Math.floor(Math.sqrt(n));
+  while (r * r > n) r--;
+  while ((r + 1) * (r + 1) <= n) r++;
+  return r;
+}
+
+/**
+ * The light rows of a kind 4 or 5 object this frame. gool_object_render (8001ABF8, 8001B014-8001B47C) puts light
+ * obj+0x2E/30/32 in record words 0x14/0x15 and a half vector in 0x16/0x17: the eye direction (toward the camera,
+ * normalised to 4096, for draw kinds 10 and 15; else (−0xB50, 0, 0xB50)) plus the light, both turned by the matrix
+ * at obj+0x84..0xA4 for kind 5, then normalised. The game adds the light's z to the half vector's y and leaves its z
+ * the eye's (8001B384-8001B394); kept. The draw-time transform (table 8005B690 by draw kind obj+0x120) turns both into
+ * model space: 800446F0 (draw kinds 11, 14) by Ry(−obj+0x70); 800445B8 (10, and 15 through 800447DC) by
+ * Ry(−obj+0x74) · Rx(−obj+0x6C) · Ry(obj+0x74 − obj+0x70). Other draw kinds load no light matrix: null.
+ */
+function modelLight(ram: Ram, obj: number, kind: number): ModelLight | null {
+  const draw = ram.u8at(obj + 0x120);
+  const fn = ram.r32((0x8005b690 + 4 * draw) | 0) >>> 0;
+  if (fn !== 0x800446f0 && fn !== 0x800445b8 && fn !== 0x800447dc) return null;
+  const w = (o: number) => ram.r32(obj + o) | 0;
+  // kind 5: (x·m90 + y·m94 + z·m98, x·m9C + y·mA0 + z·mA4, x·m84 + y·m88 + z·m8C) >> 18, 32-bit products and sums
+  const turn = (v: number[]) => {
+    if (kind !== 5) return v;
+    const dot = (o: number) => (Math.imul(v[0], w(o)) + Math.imul(v[1], w(o + 4)) + Math.imul(v[2], w(o + 8))) | 0;
+    return [dot(0x90) >> 18, dot(0x9c) >> 18, dot(0x84) >> 18];
+  };
+  const light = turn([ram.s16(obj + 0x2e), ram.s16(obj + 0x30), ram.s16(obj + 0x32)]);
+  let eye: number[];
+  if (draw === 0x0a || draw === 0x0f) {
+    const d = [0, 1, 2].map((a) => ((ram.r32((0x800607f4 + 4 * a) | 0) - ram.r32(obj + 0x60 + 4 * a)) | 0) >> 8);
+    const sq = (Math.imul(d[0], d[0]) + Math.imul(d[1], d[1]) + Math.imul(d[2], d[2])) | 0;
+    if (sq === 0) eye = [0, 0, 0];
+    else {
+      const len = isqrt(sq);
+      eye = d.map((x) => Math.trunc((x << 12) / len));
+    }
+  } else eye = [-0xb50, 0, 0xb50];
+  eye = turn(eye);
+  const half = [eye[0] + light[0], eye[1] + light[1] + light[2], eye[2]];
+  const sq = (Math.imul(half[0], half[0]) + Math.imul(half[1], half[1]) + Math.imul(half[2], half[2])) | 0;
+  const len = sq === 0 ? 0 : isqrt(sq);
+  const h = len ? half.map((x) => Math.trunc(Math.imul(x, 0x1000) / len)) : [0, 0, 0];
+  // record words as the GTE loads them: VXY0 = x | y << 16 (16 bits each), VZ0 = the low half of z
+  const s16 = (x: number) => (x << 16) >> 16;
+  const v1 = light.map(s16), v2 = h.map(s16);
+  const ry = (a: number) => {
+    const [c, s] = cosSin(ram, a);
+    return [[c, 0, s], [0, 4096, 0], [-s, 0, c]];
+  };
+  const rx = (a: number) => {
+    const [c, s] = cosSin(ram, a);
+    return [[4096, 0, 0], [0, c, -s], [0, s, c]];
+  };
+  let r: number[][];
+  if (fn === 0x800446f0) r = ry(-w(0x70));
+  else {
+    r = ry(-w(0x74));
+    if (w(0x6c)) r = gteTimes(r, rx(-w(0x6c)));
+    if (w(0x74) - w(0x70)) r = gteTimes(r, ry(w(0x74) - w(0x70)));
+  }
+  const row1 = gteApply(r, v1) as [number, number, number];
+  const row3 = gteApply(r, v2) as [number, number, number];
+  return {
+    row1,
+    row3,
+    amount: ram.u16(obj + 0x26),
+    far: [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e)],
+  };
 }
 
 /**
@@ -75,25 +203,61 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
     matrix.set([ram.r32(obj + 0x60) >> 8, ram.r32(obj + 0x64) >> 8, ram.r32(obj + 0x68) >> 8, 1], 12);
     const amount = ram.s16(obj + 0x26);
     const flash: [number, number, number, number] = [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096];
-    const mode = ram.u8at(obj + 0x121) || ram.r32(0x80062acc | 0);
+    const kind = ram.u8at(obj + 0x122);
+    // kinds 4 and 5 are drawn in mode 1 whatever obj+0x121 says (8001AFF4)
+    const mode = kind === 4 || kind === 5 ? 1 : ram.u8at(obj + 0x121) || ram.r32(0x80062acc | 0);
+    const light = kind === 4 || kind === 5 ? modelLight(ram, obj, kind) : null;
+    // gool_object_render 8001B5A4-8001B6C4: mode 12's record[0x14] = (floor − y) · 32 / the model's scale y (TGEO
+    // header +4, not the object's): for Crash the zone's ice height 8006CCE4 (zone flag 0x1000, not when the
+    // zone's +0x29C has 0x800, and only within 0x3200 of both his y and obj+0x13C; else he is drawn in mode 1), for
+    // the others the floor under them, obj+0xFC
+    let mirror: number | null = null;
+    let drawMode = mode;
+    if (mode === 12) {
+      const scaleY = modelHeader(model.items[0]).scale[1];
+      const y = ram.r32(obj + 0x64) | 0;
+      let floor: number | null = ram.r32(obj + 0xfc) | 0;
+      if (obj === (ram.r32(0x8005f38c | 0) | 0)) { // g_player
+        const ice = ram.r32(0x8006cce4 | 0) | 0;
+        const zone = ram.r32(0x800608cc | 0);
+        const ok = (ram.r32(0x80062ad8 | 0) & 0x1000) !== 0 && !(ram.r32((ram.r32(zone + 0x10) + 0x29c) | 0) & 0x800);
+        floor = ok && ice - 0x3200 <= y && ice - 0x3200 <= (ram.r32(obj + 0x13c) | 0) ? ice : null;
+      }
+      if (floor === null) drawMode = 1;
+      else if (scaleY) mirror = ((Math.trunc(Math.imul((floor - y) | 0, 0x20) / scaleY) & 0xfffe) << 16) >> 16;
+    }
+    // gool_object_render 8001ABF8 (8001B5F0-8001B6C4): for modes 6, 8 and 19 the record's [0x15] / [0x16] come from
+    // the object when obj+0xAC bit 31 is set (obj+0x9C << 4, obj+0xA0), else from the zone (80062A3C / 80062A40,
+    // property 0x186 under zone flag 1)
+    let clip: [number, number] | null = null;
+    if (mode === 19 || mode === 8) {
+      const own = ram.r32(obj + 0xac) < 0;
+      const height = own ? ram.r32(obj + 0x9c) << 4 : ram.r32(0x80062a3c | 0) | 0;
+      const side = own ? ram.r32(obj + 0xa0) | 0 : ram.r32(0x80062a40 | 0) | 0;
+      const scaleY = ram.r32(data + 0x18) | 0;
+      if (scaleY) clip = [Math.trunc(((height - (ram.r32(obj + 0x64) << 4)) | 0) / scaleY), side];
+    }
     out.push({
       obj,
-      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}`,
+      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}`,
       model: model.items,
       frame: svtx.items[fi],
       next: ni === fi ? null : svtx.items[ni],
       matrix,
       flash,
       mirrored: ram.r32(obj + 0x78) < 0,
-      mode,
-      kind: ram.u8at(obj + 0x122),
+      mode: drawMode,
+      kind,
+      clip,
+      light,
+      mirror,
     });
   }
   return out;
 }
 
 /** A frame's triangles in the world's vertex format, with its own table (animation words and texture records). */
-export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layers: Map<number, number>): WorldMesh {
+export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layers: Map<number, number>, lit = false): WorldMesh {
   const header = modelHeader(model[0]);
   const texItem = model[3] ?? new Uint8Array(0);
   const records = Math.min(header.textureCount, Math.floor(texItem.length / 12));
@@ -136,7 +300,8 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
       skipped++;
       return;
     }
-    buckets[groupOf(texture)].push(i);
+    // lit kinds (4, 5) pick their blending by the side that faces the camera: drawn in every pass (group 4)
+    buckets[lit ? 4 : groupOf(texture)].push(i);
   });
 
   const count = buckets.reduce((n, b) => n + b.length * 3, 0);
@@ -158,7 +323,8 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
           out.setFloat32(o + 4 * a, t.positions[3 * corner + a], true);
           out.setFloat32(o + 16 + 4 * a, t.positions[3 * corner + a], true);
         }
-        const c = t.colors[corner];
+        // lit kinds: every corner gets the first corner's colour word, the polygon's normal (t5 in the emitters)
+        const c = t.colors[lit ? 0 : corner];
         out.setUint8(o + 12, c & 0xff);
         out.setUint8(o + 13, (c >>> 8) & 0xff);
         out.setUint8(o + 14, (c >>> 16) & 0xff);
@@ -174,5 +340,5 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
 
 /** A frame decoded and built, for the view's mesh cache. */
 export function objectMesh(d: ObjectDraw, layers: Map<number, number>): WorldMesh {
-  return buildModelMesh(d.model, decodeModelFrame(d.model, d.frame, d.next), layers);
+  return buildModelMesh(d.model, decodeModelFrame(d.model, d.frame, d.next), layers, d.light !== null);
 }
