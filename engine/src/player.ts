@@ -93,7 +93,12 @@ export class Player {
           camera.place(zone, path, progress, flags);
         },
       };
-      this.camera.restart();
+      // zdat_level_start (8001F9C4): the spawn record (in the warp room, by the level Crash came from)
+      const { index, progress } = rt.levelStart();
+      const header = ram.r32(G.levelHeader);
+      const record = header + 0x1dc + index * 0x18;
+      const zoneEid = ram.r32(record) >>> 0;
+      if (!this.camera.start(zoneEid, ram.r32(record + 4), progress)) this.camera.restart();
       const p = ram.r32(G.player);
       if (p && ram.r32(p + 4) === 3) {
         this.obj = p;

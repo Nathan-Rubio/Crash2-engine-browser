@@ -524,6 +524,64 @@ export class GoolRuntime {
     return z;
   }
 
+  /**
+   * zdat_level_start (8001F9C4): the spawn record the level starts from (g_spawnIndex 8006CD7C), written there and
+   * returned with the camera progress to start at.
+   * - In the warp room (level 2): record 4 while g[90] (8006CCD8) has 1; else the level Crash came from, g[89]
+   *   (8006CCD4) or, when that is 99, g[20] (8006CBC0), shifted down 8 (99, a new game, too: the shift is in a branch's
+   *   delay slot), a few levels mapped to others (the bosses, by g[27] 8006CBDC's bits and g[10] 8006CB98 = 0x300),
+   *   looked up in the table at 8005B914: its position + 1 is the record; not in it, record 3.
+   * - Elsewhere the index stays as set (scripts set it, g[131], before a level switch).
+   * - An index past the last record is 0.
+   * - With 8005F1F4 = 1 (cleared), the record takes checkpoint record 0's zone and path (80060958 +0x24 / +0x28) and
+   *   the camera its progress (+0x2C).
+   */
+  levelStart(): { index: number; progress: number } {
+    const ram = this.ram;
+    const header = ram.r32(G.levelHeader);
+    let index = ram.r32(G.spawnIndex);
+    if (ram.r32(header + 8) === 2) {
+      if (ram.r32(0x8006ccd8 | 0) & 1) index = 4;
+      else {
+        index = 1;
+        let level = ram.r32(0x8006ccd4 | 0);
+        if (level === 99) level = ram.r32(0x8006cbc0 | 0);
+        level >>= 8;
+        const bits = ram.r32(0x8006cbdc | 0), boss = ram.r32(0x8006cb98 | 0) === 0x300;
+        // the jump table at 800102EC (levels 3 to 0x27)
+        if (level === 3) level = bits & 8 || boss ? 0xd : 0x21;
+        else if (level === 6) level = bits & 0x40 || boss ? 0x11 : 0x1e;
+        else if (level === 7) level = 0x10;
+        else if (level === 8) level = bits & 0x100 || boss ? 0x21 : 0x11;
+        else if (level === 9) level = bits & 0x200 || boss ? 0x10 : 0xd;
+        else if (level === 0x25) level = 0x17;
+        else if (level === 0x27) level = 0xd;
+        let found = false;
+        for (let a = 0x8005b914; ; a += 4) {
+          const v = ram.r32(a | 0);
+          if (v < 0) break;
+          if (v === level) {
+            found = true;
+            break;
+          }
+          index++;
+        }
+        if (!found) index = 3;
+      }
+    }
+    if (ram.r32(header) <= index) index = 0;
+    ram.w32(G.spawnIndex, index);
+    let progress = 0;
+    if (ram.r32(0x8005f1f4 | 0) === 1) {
+      const record = header + 0x1dc + index * 0x18;
+      ram.w32(record, ram.r32(0x8006097c | 0));
+      ram.w32(0x8005f1f4 | 0, 0);
+      ram.w32(record + 4, ram.r32(0x80060980 | 0));
+      progress = ram.r32(0x80060984 | 0);
+    }
+    return { index, progress };
+  }
+
   /** FUN_80019BBC(obj, event): removes an object and its children (sending event 0x1A00 first when asked). */
   kill(obj: number, event: boolean): void {
     const ram = this.ram;

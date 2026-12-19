@@ -264,7 +264,7 @@ export class GameCamera {
     this.level = level;
   }
 
-  private startAt: [number, number] = [0, 0];
+  private startAt: [number, number, number] = [0, 0, 0];
 
   /** Starts again where start() last started. */
   restart(): void {
@@ -272,9 +272,9 @@ export class GameCamera {
   }
 
   /** FUN_800241A8 (camera reset) then zdat_level_start (8001F9C4): start on a spawn record's zone and path. */
-  start(zoneEid: number, pathIndex: number): boolean {
-    this.startAt = [zoneEid, pathIndex];
-    return this.place(zoneEid, pathIndex, 0, 0);
+  start(zoneEid: number, pathIndex: number, progress = 0): boolean {
+    this.startAt = [zoneEid, pathIndex, progress];
+    return this.place(zoneEid, pathIndex, progress, 0);
   }
 
   /**

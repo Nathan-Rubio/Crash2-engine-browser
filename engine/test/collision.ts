@@ -4,7 +4,9 @@
 // collision gives Crash (+0x18), as the camera makes it follow him in the game. Checks:
 // - no script faults;
 // - Crash (WillC) lands on a floor (+0xA8 & 1) at least once, where the zones have any collision cell in the column
-//   of his start (in levels 02, 07, 09 and 1C they have none: the start is placed some other way, not ported);
+//   of his start (in levels 07, 09 and 1C they have none: the start is placed some other way, not ported);
+// The start is the spawn record zdat_level_start (8001F9C4) picks (rt.levelStart(): in the warp room, level 02, by the
+// level Crash came from, not record 0).
 // - his position stays a number.
 // (Crash standing a little inside a cell is normal: the floor is the average top of the cells under him, FUN_8002B164.)
 // The start zone's neighbours (header +0x194) spawn their entities too, as the game's spawn queue (8001A23C) does.
@@ -45,6 +47,7 @@ for (const f of files) {
   const nsf = loadNsf(new Uint8Array(readFileSync(f)));
   const rt = new GoolRuntime(nsf, new Uint8Array(readFileSync(f.replace(/NSF$/i, "NSD"))), exe);
   const ram = rt.ram;
+  rt.levelStart();
   const zones = [...nsf.entries.values()].filter((e) => e.type === 7).map((e) => e.eid);
   const entities = (z: number) => ram.r32(ram.r32(z + 0x10) + 0x18c);
   let player = 0, start = 0;

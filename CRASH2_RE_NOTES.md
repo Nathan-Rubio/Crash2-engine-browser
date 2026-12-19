@@ -70,9 +70,10 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
 Next: the other zone renderers (0x200, 0x100, 0x40,
-DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); in the
-warp room (level 02) Crash falls through the floor and comes back again and again (seen 2026-12-18, also before the
-camera modes: not a camera problem).
+DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); level
+changes (g_nextLevelId: the warp room's memory card menu asks for level 2 again, and the view stays black).
+The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
+on record 0, outside the room, and fall through the floor again and again.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -995,8 +996,30 @@ sets the zone, path, progress, point count and mode; a new mode starts camera_ro
 camera_select_settings, camera_path_place, 80060888 = 0x1AA, link masks from 0x176 on a path change. The camera's
 position and angles become the path's (camera_path_place), H = 0x130. It walks the path's spawn and kill lists (see
 "The entity spawn queue"). (It also steps the SLST draw lists, not ported as the view draws with the depth buffer,
-and spawns the player from 8006CB48 when no list did, not ported: every level's start list has him.) zdat_level_start (8001F9C4) starts on spawn
-record 0's zone and its path (spawn +4), progress 0.
+and spawns the player from 8006CB48 when no list did, not ported: every level's start list has him.)
+
+**zdat_level_start (8001F9C4)** picks the spawn record g_spawnIndex (8006CD7C) and starts the camera on its zone and
+path (record +4) with camera_set_path(zone, path, progress, 0); the player is then placed at the record's x, y, z by
+entity_spawn (or by camera_set_path's own spawn, 80020898). Ported as `GoolRuntime.levelStart()`, which `Player`
+calls at each start:
+- **The warp room (level 2)**: record 4 while g[90] (8006CCD8) has bit 1. Otherwise the level Crash came from: g[89]
+  (8006CCD4), or g[20] (8006CBC0) when that is 99, shifted down 8 (99 too: the `sra` is in the delay slot of the
+  branch that tests it, so it always runs). The jump table at 800102EC maps a few levels to others first: 3 → 0xD
+  (g[27] 8006CBDC bit 8 set or g[10] 8006CB98 = 0x300) else 0x21; 6 → 0x11 (bit 0x40 / 0x300) else 0x1E; 7 → 0x10;
+  8 → 0x21 (bit 0x100 / 0x300) else 0x11; 9 → 0x10 (bit 0x200 / 0x300) else 0xD; 0x25 → 0x17; 0x27 → 0xD. The
+  record is 1 + the level's position in the table at 8005B914 (25 14 30 0 24 31 29 32 17 35 27 34 10 33 23 22 19 21
+  13 36 15 12 18 16 38 26 45 43 44 47 46, ended by −1); a level not in it gives record 3.
+- **Elsewhere** g_spawnIndex stays as the scripts set it (g[131]) before a level switch.
+- An index at or past the record count (header word 0) becomes 0.
+- With 8005F1F4 = 1 (then cleared), the record takes checkpoint record 0's zone and path (8006097C / 80060980) and
+  the camera starts at its progress (80060984).
+
+Loading level 02 directly (all globals 0, as the developer page does) gives level 0 → record 4: zone 0__2Z, path 1,
+(745, 0, −2062), the save pad. Record 0 (0, 1100, −5200) is outside zone 0__2Z's box (z −4800..4800), so starting there
+had no floor. On the pad the hologram (CHeOC state 5) opens the memory card menu (CardC, which waits for X or Start;
+its text is not drawn yet, its gem and crystal icons are) and Crash waits in state 32 for event 21; X there closes it,
+Crash is free (state 1), and the menu asks for level 2 again (g_nextLevelId = 2, a fade to black: level changes are
+not ported).
 
 **camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
 camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the message queue (8002609C: 0 gates,
@@ -1481,9 +1504,9 @@ kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
   requested level, else zdat_level_start hangs) · `+0x0C` unknown (1 to 0x21B; 0x1EE in level 11) · `+0x10` GOOL
   map, 64 entry refs by object type (Crash 1: +0x14) · `+0x110` 0x5A in every level (Crash 1's projection value at
   +0x114; use in Crash 2 **unverified**) · `+0x114`-`+0x1DB` zero · `+0x1DC` spawn records, 0x18 bytes each:
-  zone EID, camera path index in that zone, word 2 (small numbers, **unknown**), x, y, z (**unverified**, not used by
-  zdat_level_start). Level 02 has 32 records (the warp room picks one by the level Crash came back from, table
-  8005B914), most levels 1-12.
+  zone EID, camera path index in that zone, word 2 (small numbers, **unknown**), x, y, z (where the player starts, not used by
+  zdat_level_start: entity_spawn puts the player there). Level 02 has 32 records (the warp room picks one by the level
+  Crash came back from, table 8005B914, see "Zones and the game camera"), most levels 1-12.
 - GOOL map: the common object types keep Crash 1's numbers: 0 WillC (Crash), 3 FruiC, 4 DispC, 5 DoctC (Aku Aku),
   9 PartC, 0x1D ShadC, 0x22 BoxsC; level 3C (boot level) maps 4 DispC, 9 PartC, 0x33 TitOC, 0x3E GamOC.
 - **Entry types** (handler table 8005B1E0, 22 records × 0x1C: an 8-byte name, then five handlers; WGEO slot 3 is
