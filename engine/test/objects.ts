@@ -12,11 +12,15 @@
 //    lit meshes build too. Mode 6 draws (objects in water) are counted by how their water level was taken (model or
 //    world height, or none when the object is wholly above it). Counts the render modes (obj+0x121) and emitter
 //    kinds (obj+0x122) not ported yet (mode 8; kinds 1, 2), and the matrix builders that are not.
+// 3. Sprites and text (animation kinds 2, 5, 4; src/sprites.ts) are counted apart: each gives quads whose mesh builds
+//    with its TPAG in the level, corners finite, and a matrix that is not all zero; what sprites.ts leaves undrawn is
+//    counted.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { decodeModelFrame, modelHeader } from "../src/objmodel.ts";
 import { buildModelMesh, objectDraws } from "../src/objmesh.ts";
+import { flatMesh } from "../src/sprites.ts";
 import { Player, PAD } from "../src/player.ts";
 import { levelId, spawns } from "../src/nsd.ts";
 import { GameCamera, readZones } from "../src/gamecamera.ts";
@@ -50,7 +54,8 @@ const modes = new Map<string, number>();
 const water = new Map<string, number>();
 const dark: number[] = [];
 const missing = new Map<string, number>();
-let frames = 0, triangles = 0, drawnTotal = 0, crashDrawn = 0, levelsWithCrash = 0;
+let frames = 0, triangles = 0, drawnTotal = 0, crashDrawn = 0, levelsWithCrash = 0, flatTotal = 0;
+const flatMissing = new Map<string, number>();
 
 for (const f of files) {
   const id = /S0*([0-9A-F]+)\.NSF$/i.exec(f)![1].toUpperCase().padStart(2, "0");
@@ -109,7 +114,7 @@ for (const f of files) {
     continue;
   }
   const rt = player.runtime;
-  let drawn = 0, crash = 0, animated = 0;
+  let drawn = 0, crash = 0, animated = 0, flat = 0;
   const kinds = new Set<string>();
   const built = new Set<string>();
   for (let n = 0; n < 300; n++) {
@@ -118,7 +123,18 @@ for (const f of files) {
     if (runs) cam!.update(player.cameraTarget(), held);
     player.frame(held, cam?.zone?.eid ?? null, cam?.steerYaw ?? 0, cam, runs ? cam!.gameMode : null);
     if (rt.ram.r32(player.object + 0xe8)) animated++;
-    for (const d of objectDraws(rt.ram, nsf, rt.drawn)) {
+    for (const d of objectDraws(rt.ram, nsf, rt.drawn, (w) => flatMissing.set(w, (flatMissing.get(w) ?? 0) + 1))) {
+      if (d.quads) {
+        flat++;
+        const m = d.matrix;
+        if (![...m].every(Number.isFinite) || [0, 1, 2, 4, 5, 6].every((k) => m[k] === 0)) bad(`${id} ${entryName(rt.entryOf(d.obj))}: flat matrix ${[...m].slice(0, 11).map((v) => v.toFixed(3)).join(" ")}`);
+        if (!d.quads.every((q) => q.corners.every(Number.isFinite))) bad(`${id} ${entryName(rt.entryOf(d.obj))}: quad corners not finite`);
+        if (built.has(d.key)) continue;
+        built.add(d.key);
+        const mesh = flatMesh(d.quads, layers.get(d.tpag ?? 0));
+        if (mesh.missingPages) bad(`${id} ${entryName(rt.entryOf(d.obj))}: TPAG ${entryName(d.tpag ?? 0)} not in the level`);
+        continue;
+      }
       drawn++;
       if (d.obj === player.object) crash++;
       const key = `mode ${d.mode} kind ${d.kind}`;
@@ -148,6 +164,7 @@ for (const f of files) {
     }
   }
   drawnTotal += drawn;
+  flatTotal += flat;
   crashDrawn += crash;
   if (crash) levelsWithCrash++;
   else if (animated) bad(`${id}: the player object (${entryName(rt.entryOf(player.object))}) has an animation but was never drawn`);
@@ -155,9 +172,10 @@ for (const f of files) {
   const faults = rt.faults.filter((f) => !knownFault(id, f)); // test/known.ts
   if (faults.length) bad(`${id}: script faults: ${faults[0]}`);
   const who = entryName(rt.entryOf(player.object));
-  console.log(`${id}: ${drawn} object draws in 300 frames (player ${who} ${crash}${animated ? "" : ", no animation"}), ${built.size} frames built, ${[...kinds].join(", ")}`);
+  console.log(`${id}: ${drawn} object draws in 300 frames (player ${who} ${crash}${animated ? "" : ", no animation"}), ${flat} sprite / text draws, ${built.size} meshes built, ${[...kinds].join(", ")}`);
 }
 console.log(`\n${frames} animation frames decoded (${triangles} triangles); ${drawnTotal} object draws, Crash drawn in ${levelsWithCrash} levels`);
+console.log(`${flatTotal} sprite / text draws; not drawn as the game does:`, flatMissing.size ? [...flatMissing].map(([k, v]) => `${k} x${v}`).join("; ") : "none");
 if (dark.length) console.log(`mode 10 draws: ${dark.length}, toward black by ${dark.filter((a) => a >= 1).length} fully, ${dark.filter((a) => a > 0 && a < 1).length} partly, ${dark.filter((a) => a <= 0).length} not at all`);
 console.log("mode 6 draws by water level:", [...water].map(([k, v]) => `${k}: ${v}`).join("; "));
 console.log("render modes / emitter kinds not ported yet:", modes.size ? [...modes].map(([k, v]) => `${k}: ${v}`).join("; ") : "none");

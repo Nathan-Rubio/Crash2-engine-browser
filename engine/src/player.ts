@@ -240,7 +240,7 @@ export class Player {
 
   /** The model objects the last frame drew (gool_object_render's records), with their matrices and frames. */
   draws(): ObjectDraw[] {
-    return objectDraws(this.rt.ram, this.nsf, this.rt.drawn);
+    return objectDraws(this.rt.ram, this.nsf, this.rt.drawn, (what) => this.rt.count(what));
   }
 
   /** What camera_update follows (80026CA0): Crash's position, or 8006CD70 while g_updateMask has 0x20000. */

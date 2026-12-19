@@ -7,14 +7,15 @@
 // Drawn as the default render mode (1: 8003E360 / 8003F410) with the plain emitter (kind 0: 8003EBC4): vertex colours,
 // the object's flash colour mixed in (DPCT by obj+0x26 toward obj+0x3A/3C/3E, not on polygons with command bit 24),
 // one-sided polygons (bit 28) culled by their winding (bit 29 flips it, and so does a mirrored object, scale x < 0).
-// Not ported yet: the other render modes and emitters (obj+0x121, +0x122; counted by test/objects.ts), the
-// bounding-box screen test (80041D14), sprites and text (animation kinds 2, 4, 5).
+// Not ported yet: the bounding-box screen test (80041D14). Sprites and text (animation kinds 2, 4, 5) come from
+// sprites.ts as flat quads with their own texture records (`quads`).
 import { entryName, type Nsf } from "./nsf.ts";
 import type { Ram } from "./ram.ts";
 import { commandTexture, decodeModelFrame, modelHeader, type DecodedFrame } from "./objmodel.ts";
 import { reachableRecords, type Scenery } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import { isqrt } from "./trig.ts";
+import { flatDraws, flatMesh, type FlatQuad } from "./sprites.ts";
 
 /** aTexture bits the world shader reads only for models (uModel): bit 30 no flash colour, bit 31 one-sided. */
 export const NO_FLASH = 0x40000000;
@@ -69,6 +70,15 @@ export interface ObjectDraw {
    * depth slot (248(v1) rather than 244(v1)), before the polygon itself: a reflection on the floor. Null otherwise.
    */
   mirror: number | null;
+  /** Sprites and text (sprites.ts): flat quads in the object's units, textured from `tpag`; null for models. */
+  quads?: FlatQuad[] | null;
+  tpag?: number;
+  /**
+   * The rotation is in the view's camera axes (x right, y up, z forward) and the translation a world position, which
+   * the view turns into the camera's: sprites whose transform (80043090 on the object's matrix, then 80043110) leaves
+   * the camera's rotation out, so they face the screen, and text away from the HUD.
+   */
+  facing?: boolean;
 }
 
 /**
@@ -87,7 +97,7 @@ export interface ModelLight {
 }
 
 /** 80043270: cos and sin of a 12-bit angle from the game's quarter sine table at 8005BCB0 (1025 halfwords). */
-function cosSin(ram: Ram, angle: number): [number, number] {
+export function cosSin(ram: Ram, angle: number): [number, number] {
   const t = (k: number) => ram.s16((0x8005bcb0 + 2 * k) | 0);
   const i = angle & 0x3ff;
   const a = t(1024 - i), b = t(i);
@@ -176,6 +186,31 @@ function modelLight(ram: Ram, obj: number, kind: number): ModelLight | null {
   };
 }
 
+/** The object's matrix as gool_object_transform (8001AA80) left it in its data block (GTE layout), as rows. */
+export function objectGteMatrix(ram: Ram, data: number): number[][] {
+  const w = (o: number) => ram.r32(data + o);
+  const lo = (v: number) => (v << 16) >> 16, hi = (v: number) => v >> 16;
+  return [
+    [lo(w(0)), hi(w(0)), lo(w(4))],
+    [hi(w(4)), lo(w(8)), hi(w(8))],
+    [lo(w(12)), hi(w(12)), lo(w(16))],
+  ];
+}
+
+/**
+ * 80043090 on the object's matrix as the whole rotation (no camera): row 2 × −160 >> 8, row 3 negated. Into `out`
+ * (column-major) in the view's camera axes: the game camera's matrix has the same y scale (FUN_80017AF8, × −5 >> 3),
+ * which the view's projection takes out, so y up = −GTE y × 8 / 5; z forward = GTE z.
+ */
+export function cameraAxes(m: number[][], out: Float32Array): void {
+  const half = (v: number) => (v << 16) >> 16;
+  for (let col = 0; col < 3; col++) {
+    out[col * 4] = m[0][col] / 4096;
+    out[col * 4 + 1] = (-half(-((160 * m[1][col]) >> 8)) * 1.6) / 4096;
+    out[col * 4 + 2] = half(-m[2][col]) / 4096;
+  }
+}
+
 /** The draw kinds (obj+0x120) whose transform (table 8005B690) puts the object in screen space. */
 const SCREEN_KINDS = new Set([6, 11, 13, 14]);
 
@@ -201,14 +236,19 @@ function darkAmount(ram: Ram, obj: number, own: number): number {
 }
 
 /**
- * The model objects in `drawn` (runtime.drawn) as the draw records have them. Objects without a model frame this
- * frame (sprites, text, an entry not in the level) are left out.
+ * The objects in `drawn` (runtime.drawn) as the draw records have them: models, and sprites and text (sprites.ts).
+ * Objects with nothing to draw this frame (an entry not in the level) are left out; `count` notes what is not drawn
+ * as the game does.
  */
-export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
+export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: string) => void = () => {}): ObjectDraw[] {
   const out: ObjectDraw[] = [];
   for (const obj of drawn) {
     const anim = ram.r32(obj + 0xe8);
-    if (!anim || ram.u8at(anim) !== 1) continue;
+    if (!anim) continue;
+    if (ram.u8at(anim) !== 1) {
+      out.push(...flatDraws(ram, obj, count));
+      continue;
+    }
     const data = ram.r32(obj + 8);
     const frameAt = ram.r32(data + 0x20), nextAt = ram.r32(data + 0x24), modelAt = ram.r32(data + 0x28);
     // the animation's entry word holds the entry's NSD record once resolved (entry_ref_resolve 80014260)
@@ -225,13 +265,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
     const fi = index(frameAt), ni = nextAt === frameAt ? fi : index(nextAt);
     if (fi < 0 || ni < 0) continue;
     // the matrix (GTE layout) and the translation (80043110: position >> 8)
-    const w = (o: number) => ram.r32(data + o);
-    const lo = (v: number) => (v << 16) >> 16, hi = (v: number) => v >> 16;
-    const m = [
-      [lo(w(0)), hi(w(0)), lo(w(4))],
-      [hi(w(4)), lo(w(8)), hi(w(8))],
-      [lo(w(12)), hi(w(12)), lo(w(16))],
-    ];
+    const m = objectGteMatrix(ram, data);
     const matrix = new Float32Array(16);
     for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) matrix[col * 4 + row] = m[row][col] / 4096;
     matrix.set([ram.r32(obj + 0x60) >> 8, ram.r32(obj + 0x64) >> 8, ram.r32(obj + 0x68) >> 8, 1], 12);
@@ -242,11 +276,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[]): ObjectDraw[] {
     // takes out: y up = −GTE y × 8 / 5
     const screen = SCREEN_KINDS.has(ram.u8at(obj + 0x120));
     if (screen) {
-      const half = (v: number) => (v << 16) >> 16;
-      for (let col = 0; col < 3; col++) {
-        matrix[col * 4 + 1] = (-half(-((160 * m[1][col]) >> 8)) * 1.6) / 4096;
-        matrix[col * 4 + 2] = half(-m[2][col]) / 4096;
-      }
+      cameraAxes(m, matrix);
       matrix.set([ram.r32(obj + 0x60) >> 8, (ram.r32(obj + 0x64) >> 8) * 1.6, 0, 1], 12);
     }
     const amount = ram.s16(obj + 0x26);
@@ -413,7 +443,8 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
   return { data, groups, table, polygons: count / 3, skipped, missingPages };
 }
 
-/** A frame decoded and built, for the view's mesh cache. */
+/** A frame decoded and built (or a sprite's or text's quads), for the view's mesh cache. */
 export function objectMesh(d: ObjectDraw, layers: Map<number, number>): WorldMesh {
+  if (d.quads) return flatMesh(d.quads, layers.get(d.tpag ?? 0));
   return buildModelMesh(d.model, decodeModelFrame(d.model, d.frame, d.next), layers, d.light !== null);
 }

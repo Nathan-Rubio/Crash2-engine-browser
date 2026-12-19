@@ -46,7 +46,7 @@ the other models the scripts queue, with the game's matrices (8001AA80), vertex 
 vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 10 (dark levels), 12
 (reflections) and 19 (Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech)
 ported (section "Object render modes and emitters"), and the screen-space draw kinds 6, 11, 13 and 14 (the title
-screen's logos, the warp room's gem and crystal icons); mode 8, draw kind 7, sprites and text not yet.
+screen's logos, the warp room's gem and crystal icons); mode 8 and draw kind 7 not yet. Sprites and text: see below.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -78,6 +78,9 @@ on record 0, outside the room, and fall through the floor again and again.
 Level switches ported (section "Level switches"; `runtime.ts` levelRequest / leaveLevel, `player.ts` levelChange,
 the page opens the level asked for; `test/levelchange.ts`): the title (3C) goes to the intro (1C) on Start, and on to
 3B when the lives run out.
+Sprites and text drawn (section "Sprites and text"; `engine/src/sprites.ts`, counted on every level by
+`test/objects.ts`): animation kinds 2, 5 and 4: wumpa fruit, particles, Aku Aku's sparkles, the boss and logo sprites,
+the title's menu, the warp room's memory card menu, the intro's "ONE YEAR LATER", the game over screen.
 GOOL g[0], the level ID, is set as the game does (section "The level ID, g[0]"): the intro (1C) plays its cutscenes
 and leaves Crash playing at home, X skips it to the warp room; the scripts' other level tests now run too (07, 09).
 
@@ -173,6 +176,10 @@ and leaves Crash playing at home, X skips it to the warp room; the scripts' othe
 | 8001ABF8 | gool_object_render | queues a model record on g_nextFrame+0x2088 |
 | 8003DB94 | object_draw_queue_flush | per record: transform (record[1]), prep and draw (record[2], [3]) |
 | 8003DD14 | svtx_vertices_decode | asm: an SVTX frame's vertices (packed or bit-compressed) into the scratch cache |
+| 80044830 / 8004380C | sprite_draw / sprite_pieces_draw | render mode 3's draw (table 8005B708) for animation kinds 2 and 5 (asm labels inside the draw code; see "Sprites and text") |
+| 8001BD84 / 8001B83C | text_draw / text_layout | animation kind 4: sprintf the frame's string, align it, lay out and queue the glyphs (names not yet set in Ghidra) |
+| 800186D8 / 8001856C | text_glyph_draw / text_box_draw | one glyph's POLY_GT4 / the box's POLY_FT4 from a rectangle in text units (not yet set in Ghidra) |
+| 8003D3CC | text_matrix | the GTE matrix and translation of a text object, in screen or world space (not yet set in Ghidra) |
 | 8003E360 / 8003EF24 | model_draw_frame / model_draw_between | render mode 1 (same frame / in-between frame) (asm, commented in Ghidra) |
 | 8001ED60 / 8001EC2C / 8001E9EC | vec_project_screen / vec_to_camera_space / model_point_to_world | opcode 0x3A sub-ops 1, 7, 6 (names not yet set in Ghidra: it was closed on 2026-12-17) |
 | 80017AF8 / 8001798C | camera_matrix_finish / camera_globals_reset | the camera matrix's last step (row 1 × −5 >> 3, row 2 negated); H 0x120 and translation 0 (not yet set in Ghidra) |
@@ -1354,8 +1361,8 @@ when the object passes its gate, gool_object_render (8001ABF8). The gate (`runti
 (obj+0xE8), draw kind (u8 obj+0x120) not 1, obj+0xAC bit 0x100 clear, g_updateMask & 4; then by category: 0x100 needs
 mask 0x10 and (odd timer, paused, or obj+0x108 != 4); 0x200 mask 0x200; 0x300/0x500/0x600 mask 0x40; 0x400/0x900 mask
 0x800; obj+0xAC & 0x2000000 or category flag 0x20000 with mask 0x4000 draws anyway; an object that did not run this
-frame draws only with mask 0x8000000 or obj+0x100 & 0x100000. Only animation kind 1 (SVTX models) is drawn by the
-engine; kinds 2, 4, 5 (sprites, text, ...) are not yet.
+frame draws only with mask 0x8000000 or obj+0x100 & 0x100000. Animation kind 1 (SVTX models) is drawn
+here; kinds 2, 4, 5 (sprites, text) in section "Sprites and text".
 
 **The matrix** (gool_object_transform 8001AA80). The builder comes from table 8005B650 by draw kind (obj+0x120; a
 kind with 8005B690[kind] == 0 takes the default, 80062AE4 = 3 for models, 80062AE0 = 4 for sprites, set by the zone
@@ -1420,7 +1427,7 @@ list), as `GoolRuntime.zone()` does: before 2026-12-16 the page and the collisio
 (0, 0, 0). With that fixed, the level start plays Crash's warp-in.
 
 **Not yet:** render modes 6, 8 and 10 and emitter kinds 1 and 2 (section "Object render modes and emitters"), the
-box screen test 80041D14 (everything queued is drawn), sprites and text (animation kinds 2, 4, 5). (An earlier note
+box screen test 80041D14 (everything queued is drawn). (Sprites and text: done 2026-12-19.) (An earlier note
 here said FUN_800214D0 sets modes 8 / 0xC: 800214D0 is inside FUN_80020A24, its flag 0x20 branch, and the 8 / 0xC go
 to 80062AE4 / 80062AE0, not to the object render mode.)
 
@@ -1566,6 +1573,74 @@ Not compared with the real game.
 
 **Not yet:** mode 8's 8003E4FC (not seen), emitter
 kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
+
+## Sprites and text (2026-12-19; Ghidra headless; `engine/src/sprites.ts`)
+
+gool_object_render (8001ABF8) handles the other animation kinds (byte 0 of the record at obj+0xE8; the frame is
+obj+0xEC >> 8). All three take their size shift from gool_object_transform: |scale x| / 0x6A8F; the quads are
+`<< shift` larger and the matrix's scale `>> shift` smaller.
+
+**Kind 2, a sprite.** Record: u8 2, u8 0, u16 frames, TPAG EID, then 16 bytes a frame: the colour word (RGB and the
+GPU command byte: bit 1 semi-transparent, bit 0 raw texture) and a 12-byte texture record (as the models' item 4).
+gool_object_render patches the frame's record (texture_records_patch 80018474) and queues a draw record of 0xB words:
+[1] the transform setup, [2] / [3] the prep and draw for render mode m = obj+0x121, else 3 for draw kinds 6 / 13, else
+80062ADC (3) (tables 8005B75C / 8005B708: mode 3 is 8003DD0C `jr ra` / 80044830), [4] obj, [5] its data block, [7]
+the frame (rec + 8 + 16·f), [8] the flash amount obj+0x26, [9] the size shift, [10] the flash colour (obj+0x3A/3C/3E
+packed << 20, << 12, << 4). The draw 80044830 makes one POLY_FT4 at z 0: corners (−s, s), (s, s), (−s, −s), (s, −s),
+s = 200 << shift, taking uvA..uvD; when the flash amount's low half is not 0 the colour goes DPCS toward the flash
+colour (as models). Every sprite on the disc is drawn in mode 3.
+
+The matrix is the object's (gool_object_transform; sprites get the default draw kind 80062AE0 = 4 when 8005B690 has
+none for theirs), but the transform setup decides the space: 800443EC (kind 2), 800444BC (4), 80044594 (7) and
+800444E0 (12) put 80043090 on the object's matrix (row 2 × −160 >> 8, row 3 negated) as the whole rotation, with no
+camera rotation, and 80043110's camera-relative translation: the sprite faces the screen, turned only by its own
+rotation. 80044558 (6, 13) and 800446F0 (11, 14) do the same in screen space (as models). The others multiply the
+camera's matrix by the object's (a sprite in the world's axes). 800444E0, and 80044468 / 800447DC for models, also add
+a depth fade to the flash amount (TRZ less 16(v1), << 8(v1), held to 4096) toward the colour 4(v1): **not ported**
+(counted; no level used it in the tests).
+
+**Kind 5, a sprite of pieces.** Record: u8 5, u8 0, u16 frames, TPAG EID, u32 pieces, then frames × pieces × 0x18:
+colour word, texture record, s16 x0, y0, x1, y1. The draw record (0xC words: [2] 8005B770 = 8003DD0C, [3] 8005B71C =
+8004380C, [7] the record, [0xB] the frame) draws each piece as a POLY_FT4 (x0, y1), (x1, y1), (x0, y0), (x1, y0),
+uvA..uvD, with no shift on the corners. Seen in no level during the tests.
+
+**Kind 4, text** (text_draw 8001BD84, called with an alignment: 0 centred if obj+0xAC & 0x400, else −1 right-aligned if
+& 0x200000, else 1 from the left). Record: u8 4, u8 0, u16 strings, u32 ?, u32 the default font, then the NUL-separated
+printf strings; the frame picks one. The font is item 5 of the object's animation entry (obj+0xC) at word offset
+obj+0x108 >> 8, else the record's. sprintf (80049254) takes the four words under the GOOL stack top (obj+0xBC − 8,
+−0xC, −0x10, −0x14); trailing spaces go (the first character stays). Font record: u8 3, u8 0, u16 glyphs (0x5A), TPAG
+EID, then 0x14 bytes a character from the space: colour word (0: not drawn), texture record, s16 advance, s16 offset
+up. The space's offset (font+0x1A) is the line height (420); the '&' glyph (font+0x80) is the box.
+
+text_layout (8001B83C) walks the string from x = x0, y = 0 (y up): each character's quad is w × h (400 × 400 unless set)
+`<< shift`, its top at y + offset `<< shift`, then x moves by the advance `<< shift`. Markup after '~': `n` or `%` new
+line (x back, y down a line), `l` down a line, `pN` plural (skips the next character when stack word N, at obj+0xBC −
+(N − '.')·4, is 1), `sxN~` / `syN~` this glyph's size, `xN~` / `yN~` move the pen (not shifted), `c0` / `c1` colours
+off / on; any other pair is skipped. '\n' is a new line, '&' ends the string. Centred and right-aligned text is laid out
+once without drawing for its width (x0 = −width / 2 or −width). text_glyph_draw (800186D8) queues a POLY_GT4 (command
+| 0x3C) with corners (x0, top), (x1, top), (x0, bottom), (x1, bottom) taking uvA..uvD; with colours on (the default)
+corner i is the glyph's RGB × obj+0x28 + 6i (three s16) >> 7, cut to a byte (so 400 gives 0x90 and 511 gives 0xFF),
+else the glyph's colour word on all four. Ordering-table slot: obj+0x118 + 0x800 − H / 2 − (SZ1 + SZ2 + SZ3) / 32.
+With obj+0xAC & 0x4000000, text_box_draw (8001856C) adds the '&' glyph's POLY_FT4 (its own colour; on the disc grey
+0x14, subtractive) over the drawn glyphs' bounds widened by 100 each side, 10 slots behind.
+
+text_matrix (8003D3CC) builds the matrix itself: angles x, y, z = obj+0x6C, +0x70, +0x74, scale obj+0x78.. >> shift;
+rows 1 and 2 of Rz·Rx·Ry-like products (worked out step by step in sprites.ts textGteMatrix), row 2 × −5/8, row 3
+zero (the text is flat at its place's depth). Draw kinds 6 and 7 are screen space: translation (x >> 8, −y >> 8, H).
+Otherwise the place is camera-relative through the camera matrix (800607D4; position at 8006083C), x and y angles less
+the camera's (held to ±2000), z angle less the camera's, and it is drawn only between z = 80060884 and 12000. In the
+engine the camera angles come from g_cameraRot (80060800): **unverified**, and no text in world space was seen in the
+tests (counted).
+
+In the engine: `sprites.ts` builds each sprite, piece set or string as flat quads with their own texture records
+(`flatMesh`: a quad whose command lacks the semi-transparency bit gets blend bits 3, as the GPU only blends with the
+bit); `objmesh.ts` objectDraws hands kinds 2, 4, 5 to it; `worldview.ts` draws the facing ones (ObjectDraw.facing) with
+the rotation in camera axes and the translation turned by the view, screen ones as the screen-space models. Checked:
+`test/objects.ts` (63,497 sprite and text draws over every level, all with their TPAG in the level), and in the browser
+the title (3C: the Sony, Universal and Naughty Dog screens, NEW GAME / LOAD GAME), the warp room's memory card menu
+(02: LOAD GAME, the four slots, CANCEL, the boxes; its "ICON 1-4" boxes are the TPAG's own placeholders, which the
+game would overwrite with each save's icon from the card), the intro's ONE YEAR LATER (1C) and the wumpa fruit (1A).
+Not compared with the real game; the faint lighter rectangle around the Universal logo sprite (3C) is not explained.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 

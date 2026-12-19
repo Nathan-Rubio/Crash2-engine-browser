@@ -709,6 +709,14 @@ export class WorldView {
         gl.uniform1f(u.uDepthShift, (-32 * d.order) / 3 || 0.001);
         this.draw(mesh, mul4(this.projection(), camera));
         gl.uniform1f(u.uDepthShift, 0);
+      } else if (d.facing) {
+        // sprites facing the screen (sprites.ts): the rotation is in camera axes already, the place a world position
+        const { right, up, forward } = this.axes();
+        const p = [0, 1, 2].map((a) => model[12 + a] - this.position[a]);
+        const dot = (v: number[]) => v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
+        const camera = Float32Array.from(model);
+        camera.set([dot(right), dot(up), dot(forward)], 12);
+        this.draw(mesh, mul4(this.projection(), camera));
       } else this.draw(mesh, mul4(view, model));
       if (d.obj === this.player?.object) crash = true;
     }
