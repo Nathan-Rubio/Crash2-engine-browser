@@ -387,7 +387,7 @@ $("reset").addEventListener("click", () => view?.toStart());
 /** The camera picked in the menu (or with C); levels without the game camera show the free one. */
 let cameraChoice: CameraMode = "game";
 const HELP_CRASH: Record<CameraMode, string> = {
-  game: "Click the view, then arrows or WASD to move Crash, Space to jump, J to spin, Enter for Start; C changes camera",
+  game: "Click the view, then arrows or WASD to move Crash, Space to jump, J to spin, L circle, I triangle (the HUD), Enter for Start; C changes camera",
   orbit: "Click the view, then arrows or WASD to move Crash, Space to jump, drag to turn; C changes camera",
   free: "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed (Crash waits); C changes camera",
 };

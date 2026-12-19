@@ -210,7 +210,6 @@ export class GoolRuntime {
     // (8006CB70) = the level ID << 8, which the scripts test for their level's own behaviour (WillC's start in the
     // intro 1C, the warp room's, ...)
     ram.w32(G.globals, ram.r32(header + 8) << 8);
-    this.attemptReset(true);
     // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
     // other zone setups, FUN_800214D0 and the like, are not ported)
     ram.w32(0x80062ae4 | 0, 3);
@@ -219,6 +218,29 @@ export class GoolRuntime {
     ram.w32(0x80062adc | 0, 3);
     this.physics = new ObjectPhysics(this);
     this.solids = new SolidObjects(this, this.physics);
+    this.preloadCommon();
+  }
+
+  /**
+   * level_preload_common_gool (8002EE48), after nsf_open: g_pauseObject (8006CBA0, GOOL g[12]) = 0; outside levels
+   * 0x28, 0x29, 0x3B and 0x3C, four display objects (DispC, GOOL type 4) in object list 1 (8006CB20): subtypes 0, 1,
+   * 5 and 0x16, kept at 8006CB8C, 8006CB88, 8006CBA8 and 8006CBE4 (the HUD's counters), and the common types' map
+   * slots resolved (0 WillC, 5 DoctC, 0x1D ShadC, 0x22 BoxsC, 3 FruiC, 4 DispC, 9 PartC; entry_ref_resolve with load,
+   * which here only turns the EID into its record); then FUN_8002F228(1). Its pad read (FUN_800158E0) is the page's.
+   */
+  private preloadCommon(): void {
+    const ram = this.ram;
+    ram.w32(0x8006cba0 | 0, 0);
+    const level = ram.r32(G.levelId);
+    if (level < 0x28 || (level > 0x29 && (level > 0x3c || level < 0x3b))) {
+      const list = G.objectLists + 8;
+      for (const [at, subtype] of [[0x8006cb8c, 0], [0x8006cb88, 1], [0x8006cba8, 5], [0x8006cbe4, 0x16]]) {
+        ram.w32(at | 0, this.spawn(list, 4, subtype, 0, 0, false));
+      }
+      const header = ram.r32(G.levelHeader);
+      for (const slot of [0, 5, 0x1d, 0x22, 3, 4, 9]) this.resolve(header + 0x10 + 4 * slot);
+    }
+    this.attemptReset(true);
   }
 
   count(name: string, n = 1): void {

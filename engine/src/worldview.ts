@@ -547,12 +547,14 @@ export class WorldView {
       return;
     }
     if (this.player) {
-      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin), Enter for Start
-      // (the scripts' Start: the title, the menus; main_loop's own pause on Start is not ported)
+      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin), L for circle, I
+      // for triangle (the HUD), Enter for Start (the scripts' Start: the title, the menus; main_loop's own pause on
+      // Start is not ported), Backspace for Select (as the Crash 1 page)
       const any = (...codes: string[]) => codes.some((c) => this.keys.has(c));
       this.held = (any("ArrowUp", "KeyW") ? PAD.up : 0) | (any("ArrowDown", "KeyS") ? PAD.down : 0) |
         (any("ArrowLeft", "KeyA") ? PAD.left : 0) | (any("ArrowRight", "KeyD") ? PAD.right : 0) |
-        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0) | (any("Enter") ? PAD.start : 0);
+        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0) | (any("KeyL") ? PAD.circle : 0) |
+        (any("KeyI") ? PAD.triangle : 0) | (any("Enter") ? PAD.start : 0) | (any("Backspace") ? PAD.select : 0);
       return;
     }
     // the stand-in walks on the ground plane relative to where the view looks

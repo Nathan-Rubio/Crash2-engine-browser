@@ -83,6 +83,8 @@ const RESET = new Set([...F228.map((a) => (a - 0x8006cb70) / 4),
   4, 9, 131, // g_updateMaskNext (8006CB80), g_updateMask (8006CB94), g_spawnIndex (8006CD7C)
   17, // g_gameMode (8006CBB4): level 3B's GamOC sets it as it starts
   160, // 8006CDF0: entity_spawn's last stacked box, set as the new level spawns its boxes
+  6, 7, 12, 14, 29, // level_preload_common_gool (8002EE48): the HUD's DispC objects (8006CB88, 8006CB8C, 8006CBA8,
+  // 8006CBE4), new at every level open, and g_pauseObject (8006CBA0) = 0
 ]);
 const GLOBALS = 0x8006cb70 | 0;
 

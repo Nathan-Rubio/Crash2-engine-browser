@@ -72,7 +72,7 @@ Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates st
 Next: the other zone renderers (0x200, 0x100, 0x40,
 DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
 room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
-again); level_preload_common_gool's four DispC objects (the HUD); main_loop's pause on Start.
+again); main_loop's pause on Start.
 The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
 on record 0, outside the room, and fall through the floor again and again.
 Level switches ported (section "Level switches"; `runtime.ts` levelRequest / leaveLevel, `player.ts` levelChange,
@@ -81,6 +81,9 @@ the page opens the level asked for; `test/levelchange.ts`): the title (3C) goes 
 Sprites and text drawn (section "Sprites and text"; `engine/src/sprites.ts`, counted on every level by
 `test/objects.ts`): animation kinds 2, 5 and 4: wumpa fruit, particles, Aku Aku's sparkles, the boss and logo sprites,
 the title's menu, the warp room's memory card menu, the intro's "ONE YEAR LATER", the game over screen.
+The HUD ported (2026-12-19; `runtime.ts` preloadCommon): level_preload_common_gool (8002EE48) spawns its four DispC
+objects at every level open (section "Level switches", Opening). Triangle (I on the developer page) shows the wumpa,
+crate and lives counters.
 GOOL g[0], the level ID, is set as the game does (section "The level ID, g[0]"): the intro (1C) plays its cutscenes
 and leaves Crash playing at home, X skips it to the warp room; the scripts' other level tests now run too (07, 09).
 
@@ -958,7 +961,10 @@ entity has flag 8; otherwise it becomes an ordinary box (subtype 10): the checkp
 - **Opening:** nsf_open (80014C68: g_nextLevelId −1, g_player 0, g_levelId (8005F3EC) the level, the NSD, the
   pages, handler slots 0 and 1: zdat_level_start, then OPAT's 8001F018 setting GOOL g[0] to the level ID << 8), level_preload_common_gool (8002EE48: four DispC objects
   in list 8006CB20, subtypes 0, 1, 5, 0x16, kept at 8006CB8C / 88 / A8 / E4, not in levels 0x28, 0x29, 0x3B, 0x3C;
-  then FUN_8002F228(1)); after a reload g_nextLevelId −1 and level_restore_checkpoint (8002F6C8) of record 0.
+  then FUN_8002F228(1)); it also clears g_pauseObject (8006CBA0, GOOL g[12]), reads the pad (FUN_800158E0) and, with
+  the four objects, resolves the level header's GOOL map slots 0, 5, 0x1D, 0x22, 3, 4, 9 with load (the common types'
+  entries). Ported 2026-12-19 as `GoolRuntime.preloadCommon` (the pad read is the page's): the HUD (wumpa, crates,
+  lives) shows on Triangle in level 0A; the counters' changes on pickups not checked in the browser; after a reload g_nextLevelId −1 and level_restore_checkpoint (8002F6C8) of record 0.
 - **What lasts:** everything in the program's own memory (its globals, the GOOL globals 8006CB70.., the box records
   80069718, the saved entity records, the checkpoint records); the level's memory (NSD, pages, objects) is new.
 - **game_globals_init (8002EFE4)** runs once, as main_loop starts (before the first level): 8006CBC0 = 99, CBBC = −1,
