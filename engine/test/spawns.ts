@@ -112,7 +112,7 @@ for (const f of files) {
             ram.w32(crash + 0x84 + 4 * a, 0);
           }
         }
-        player.frame(0, cam.zone?.eid ?? null, cam.steerYaw, cam);
+        player.frame(0, cam.zone?.eid ?? null, cam.steerYaw, cam, cam.gameMode);
       } catch (err) {
         bad(`frame ${frames}: ${(err as Error).stack?.split("\n").slice(0, 3).join(" | ")}`);
         stop = true;

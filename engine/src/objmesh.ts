@@ -14,6 +14,7 @@ import type { Ram } from "./ram.ts";
 import { commandTexture, decodeModelFrame, modelHeader, type DecodedFrame } from "./objmodel.ts";
 import { reachableRecords, type Scenery } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
+import { isqrt } from "./trig.ts";
 
 /** aTexture bits the world shader reads only for models (uModel): bit 30 no flash colour, bit 31 one-sided. */
 export const NO_FLASH = 0x40000000;
@@ -110,14 +111,6 @@ function gteTimes(a: number[][], b: number[][]): number[][] {
   return [0, 1, 2].map((r) => [cols[0][r], cols[1][r], cols[2][r]]);
 }
 
-/** 80041A78: the integer square root of an unsigned 32-bit number. */
-function isqrt(n: number): number {
-  n >>>= 0;
-  let r = Math.floor(Math.sqrt(n));
-  while (r * r > n) r--;
-  while ((r + 1) * (r + 1) <= n) r++;
-  return r;
-}
 
 /**
  * The light rows of a kind 4 or 5 object this frame. gool_object_render (8001ABF8, 8001B014-8001B47C) puts light

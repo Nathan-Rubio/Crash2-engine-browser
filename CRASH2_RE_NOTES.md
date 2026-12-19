@@ -67,9 +67,12 @@ g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
 Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
+Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
+"Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
 Next: the other zone renderers (0x200, 0x100, 0x40,
-DirnD); camera modes 4, 8, 10 and the special follow modes; zone activation in camera_set_path (FUN_8001FFCC /
-FUN_8002001C).
+DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); in the
+warp room (level 02) Crash falls through the floor and comes back again and again (seen 2026-12-18, also before the
+camera modes: not a camera problem).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -109,6 +112,13 @@ FUN_8002001C).
 | 800224A0 | camera_sink | properties 0x252/0x254 |
 | 80025D18 | camera_bounds_check | properties 0x1E2-0x1E4, posts message 0 |
 | 80026334 | camera_gates | property 0x1A8 records, handlers at 80010468 |
+| 8002648C | camera_gate_fire(gate, side) | the gate's type picks a handler from 80010468 (see "The other camera modes") |
+| 80021A08 / 800225C0 / 80021F4C | camera_mode4 / camera_mode8 / camera_mode10 | the warp room's, the by-height, level 08's (not yet set in Ghidra) |
+| 80022A5C / 80022E74 / 80022F58 | camera_follow6 / camera_follow7 / camera_follow9 | the follow modes 8005B994 picks (not yet set in Ghidra) |
+| 80023084 | camera_path_events(path, progress) | property 0x198's events to the player (not yet set in Ghidra) |
+| 800236DC | camera_anim_step(state, table, dir) | a 0..0x400 value eased toward 0x400 or 0 (not yet set in Ghidra) |
+| 80024268 / 80026764 | camera_advance / camera_link_first | move a spot along its path; the first open link at its end (not yet set in Ghidra) |
+| 8002FF54 | vec_from_angles(out, length, pitch, yaw) | a step of `length` along a view (not yet set in Ghidra) |
 | 80031340 / 800312F0 | angles_toward / angle_approach | yaw/pitch toward a vector; angle step with a cap |
 | 8001BFDC | gool_object_effect | timed effects (+0x108/+0x10C) and the light colours (+0x20..+0x3E) |
 | 8001D63C | gool_object_physics | see "Object physics" |
@@ -564,7 +574,7 @@ the first object of lists 0-7, parents first, with +0x100 & 0x80000 (the test at
 
 **Opcode 0x48** (FUN_80025FDC): a camera message (code B, 1-3 words from A) into the camera's queue (8005BA58, count
 8005B9E0, at most 8), run by camera_update through FUN_8002609C / FUN_800260F4. Messages 0x500-0x800 set the words at
-8005B9E8..8005BA10 for the special camera modes, which are not ported yet.
+8005B9E8..8005BA10 that camera_turn and camera mode 4 read (see "The other camera modes").
 
 **Box stacking** (entity_spawn 80019098): a box whose first path point lies within 9 of the last box's, 100 higher,
 gets the box below in +0x84 (and that box this one in +0x88); boxes of the stack already done add 0x19000 to the
@@ -999,8 +1009,8 @@ camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the m
   0x10000) / speed. Mode 3 also runs camera_sink; level 3 takes 5/8 of the player's x and yaw 0.
 - **2** (camera_mode2_auto): moves by 0x160 (default 0x100, negative = backward) a frame, takes the first link at an
   end, continues there if that path is mode 2 too.
-- 4, 8, 10 (80021A08, 800225C0, 80021F4C) and follow modes 6/7/9 (gate types 3/1/5): not ported; the camera
-  stays where its path puts it.
+- 4, 8, 10 (80021A08, 800225C0, 80021F4C) and the follow modes 6/7/9 (gate types 3/1/5): see "The other camera
+  modes" below.
 
 **camera_turn (800231B0)**: angles_toward the player (yaw = atan2(−x, −z); pitch only within 90° of the path's
 yaw), + 0x1AA on the pitch; turned toward the path's angles by 0x183 (halfway without it); + 0x16E on the pitch;
@@ -1012,6 +1022,99 @@ line (H·sin(pitch)·0xAA >> 20) − (0x1F9 − 0x6C): the first colour above, t
 every level, kind 2 in 0E, 15, 17, 18, 1E, 1F, 24.
 
 **View mapping**: as Crash 1, angles · π / 2048 for pitch, yaw, roll; focal length H / 192.
+
+### The other camera modes (checked 2026-12-18 in Ghidra headless; ported in `gamecamera.ts`, run on every level by `test/camera.ts`)
+
+**Where they are on the disc** (camera paths, property 0x29): mode 4 only in level 02 (the warp room, 24 paths), mode
+10 only in level 08 (2 paths), mode 8 in 0E, 10, 11, 13, 1B and 26 (27 paths). Gates (property 0x1A8) of type 1 are
+in most levels (3 to 8 each), type 3 in 0A-0F, 10, 11, 13, 16, 19, 1B, 1E, 20, 23, 24, 26, 27, type 5 in the boss
+levels 03, 06, 08, 09.
+
+**camera_update (80026CA0), the parts not described above.**
+- First, when the zone flags 80062AD8 (FUN_80020A24's, from where the camera was last frame) have **0x400** and the
+  pad's held word (80069948) has any of 0xE0, it posts message 0 with 0x8000 and broadcasts event 0x4300. The flag is
+  on in the boss levels 03, 06, 08, 09 and in level 1C. After the messages it sets **g_gameMode** (8006CBB4) = 0x100,
+  or 0 while flag 0x400 is on, every frame it runs.
+- The target is the player's obj+0x60, or the vector at 8006CD70 while g_updateMask has 0x20000.
+- **Follow mode** (byte 8005B994, 5 after camera_reset 800241A8): 6 runs FUN_80022A5C, 7 FUN_80022E74, 9 FUN_80022F58;
+  while the byte is not 5 afterwards camera_update returns. When it became 5, the path's mode runs too, with a "just
+  moved" argument of 1 (0 after mode 6): modes 0, 3, 8 then ease all the way (camera_ease's last argument 0x100
+  instead of −1), modes 4 and 10 forget their last yaw (8005B9AC = 0x1001).
+- Mode 8 (800225C0) is mode 0's code; FUN_800242F8 makes it measure the player by height.
+
+**camera_ease (80023E60)**: its last argument, when 0 or more, replaces the speed rule: the step is distance × arg >> 8.
+
+**Gates (FUN_8002648C(gate, side), side 1 = the path's start, 2 = its end)**, handler = 80010468[type − 1]:
+- 1 (8002655C) and 3 (8002657C): unless the follow mode is already 7 (6), set it; then link number gate[1] in the
+  current path's property 0x109 at that end names the zone (a neighbour of the path's zone), the path and whether it is
+  entered at its start: 8005BAD8 = the zone, 8005BADC = the path index, 8005BAE0 = 0 or (points − 1) << 8, 8005BAE4 =
+  the side. Type 3 with gate[0] ≠ 0: 8005BA14 = 8005BA18 = 16 and 8005BA1C..24 = g_cameraPos (a timed move).
+  Type 1: camera_path_events(that path, 8005BAE0) at once.
+- 2 (80026518), 4 (800264E8), 6 (80026548): as above (link masks, settings item, 8005B99B = 1).
+- 5 (8002671C): unless already 9, follow mode 9 and 800608F8 = the side.
+
+**Follow mode 7 (FUN_80022E74)**: while 8005B99B is 0 the camera stays on its path (camera_set_path, camera_turn).
+8005B99B is cleared each frame and set by message 0x400 (or a gate of type 6), so a script decides when: then
+camera_set_path(the gate's zone and path, 8005BAE0), follow mode 5, and **g_player + 0x18 = g_currentZone**.
+
+**Follow mode 6 (FUN_80022A5C)**: spots [the camera, side 8005BAE4] and [the gate's path at 8005BAE0, or at the
+camera's progress once it is on that path; direction 1 if 8005BAE0 ≠ 0, else 2]. camera_window_side is measured on the
+second spot.
+- 8005BA14 = 0: unless the player is inside the window, camera_chase with count 2 searches only the second spot's
+  path, in its direction. camera_ease (−1) goes from the camera through its side's end onto that path; camera_set_path,
+  camera_turn; once the camera is on the gate's path, follow mode 5 and camera_path_events(path, 8005BAE0).
+- 8005BA14 ≠ 0 (timed): camera_chase (count 1 when already on the gate's path, else 2), or the goal is the camera itself
+  when the player is inside the window; camera_ease with 0x100 / 8005BA14 (the camera does not move when inside);
+  camera_set_path; then g_cameraPos = start + (goal's place − start) × t >> 10, t = (8005BA18 − (8005BA14 − 1)) ×
+  0x400 / 8005BA18; camera_turn; 8005BA14 − 1, and at 0 the mode ends as above.
+
+**Follow mode 9 (FUN_80022F58)**: a loop in one frame: with exactly one open link at the end 800608F8 names,
+camera_set_path onto it (the mode ends if its mode differs from g_cameraMode, which camera_set_path has just set to
+it, so it never does); otherwise camera_set_path to the current path's end ((points − 1) << 8, whatever the side) and
+the mode ends; camera_turn each time. The port stops after 64 links (linked paths that came back round would hang the
+game).
+
+**camera_path_events (80023084)**: property 0x198 of path item 0 at the progress (exact key): records [length in
+words, event, arguments]; event < 0 calls FUN_80012DC0(0) (waits for loading; nothing in the port), else
+gool_send_event(0, g_player, event, length − 2, the arguments). On the disc: 0x4700 (no arguments; 17 paths), 0x3200
+and 0x4600 with three words (a position). Sent by mode 2 when it enters a path of another mode, by gate type 1 and at
+the end of follow mode 6.
+
+**Mode 4 (80021A08, the warp room)**: the centre (8005BB00 / 8005BB08) is never written, so it is the world origin.
+- Animates three words with camera_anim_step (800236DC): 8005B9F4 (table 8005BB0C: [0x40, 0x40, 0x20, 3]), 8005BA08
+  (8005BB1C: [0x18, 0x18, 8, 1]), 8005B99C (8005BB2C: the same). The step: dir state[2] > 0 aims at 0x400, < 0 at 0, 0
+  leaves it; the wanted speed is the distance left (shifted down by table[3] within table[0], at least 1), at most
+  table[1]; the speed state[1] moves toward it by table[2]; the value is held to 0..0x400.
+- yaw = atan2(−x, −z) of the player; distance d = isqrt((x >> 8)² + (z >> 8)²) << 8. Near the centre (8005B99A): set
+  when d < 82000, keeping the yaw in 8005B9A8; cleared when d > 0x209E0, starting 8005B99C at 0x400 going to 0. Near:
+  the kept yaw; else turned toward it by 8005B99C >> 2 (and kept).
+- With 8005BA08: yaw −= 8005BA04 × 8005BA08 >> 10. With 8005B9F4: turned toward 8005B9EC by 8005B9F4 >> 2. This is
+  80060914 (the pad's steering yaw; camera_setup_matrices keeps it on mode-4 paths).
+- Smoothed: turned halfway from 8005B9AC (unless 0x1001), kept there.
+- d = yaw − atan2(path x, path z) folded to ±0x800: |d| ≤ 2 stays (800608F8 = 0); else 800608F8 = 1 (d < 0) or 2,
+  and the camera moves along its path by |d| × 3536 >> 8 (camera_advance 80024268; past the end, onto the first open
+  link, camera_link_first 80026764).
+- camera_set_path; with 8005BA08 the camera's y −= 8005BA08 × 0x25800 >> 10; camera_turn.
+- Then it backs away: b = the player's d, at most 0xEB1B8, minus 0x416E0 (not below 0); with 8005B9F4 and 8005B9F0 ≥
+  0, b += (8005B9F0 − b) × 8005B9F4 >> 10. g_cameraPos += FUN_8002FF54(−b, pitch, yaw): y = (−b >> 8) × sin(pitch)
+  >> 4, t = (−b >> 8) × cos(pitch) >> 12, x = t × sin(yaw) >> 4, z = t × cos(yaw) >> 4.
+
+**Mode 10 (80021F4C, level 08)**: the centre 8005BB3C / 8005BB44, also never written. yaw = atan2(−x, −z) + 0x800,
+held to 0xE00..0x200 (through 0); 80060914 = it (camera_setup_matrices overwrites it: mode-10 paths are not mode 4);
+smoothed as mode 4; the camera moves by |d| × 3536 >> 12; camera_set_path, camera_turn. No backing away.
+
+**The message words in camera_turn (800231B0)**: after the 0x183 weights, with 8005B9F4 the pitch turns toward
+8005B9E8 by 8005B9F4 >> 2, with 8005BA08 it gets + 8005BA08 × 0xE6 >> 10; after the limits, with 8005BA08 the yaw
+gets + 8005BA00 × 8005BA08 >> 10. The words: message 0x500 (index 0) sets 8005B9E8 and 8005B9EC, 0x600 starts
+8005B9F4 toward 0x400 (and sets 8005B9F0) or back to 0, 0x700 sets 8005BA00 / 8005BA04 and starts 8005BA08, 0x800
+ends it. Only mode 4 animates them (and the look states, 800237F8, not ported), so elsewhere they keep their value.
+camera_turn also has a branch on byte 8005B997 (1: the path's angles, else the angles toward the player, without the
+blends), but nothing writes that byte.
+
+**camera_reset (800241A8)** in full: 8005B994 = 5, 80060918 = 8005B9AC = 0x1001, g_cameraMode = 5, 800608F8 = 0, the
+queue count 8005B9E0 and gate mask 8005B9E4 = 0, the blend 8005B9C4 = 0, 8005B99A = 0, 8005B9BC = 8005B9C0 = 0,
+8005B9F4..FC = 0, 8005BA08..10 = 0, 8006CD98 = 0x100, camera_select_settings(1). 8005B9E8..F0, 8005BA00 / 04, the
+mode 4 near-centre words and 8005BA14 are kept.
 
 ## World geometry (checked 2026-12-15 in Ghidra and on all 696 WGEO entries, `engine/test/scenery.ts`)
 

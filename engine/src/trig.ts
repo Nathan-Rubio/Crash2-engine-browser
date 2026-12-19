@@ -54,3 +54,12 @@ export class Trig {
     return r;
   }
 }
+
+/** 80041A78: the integer square root of an unsigned 32-bit number. */
+export function isqrt(n: number): number {
+  n >>>= 0;
+  let r = Math.floor(Math.sqrt(n));
+  while (r * r > n) r--;
+  while ((r + 1) * (r + 1) <= n) r++;
+  return r;
+}

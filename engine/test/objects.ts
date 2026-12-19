@@ -114,8 +114,9 @@ for (const f of files) {
   const built = new Set<string>();
   for (let n = 0; n < 300; n++) {
     const held = (n < 150 ? PAD.up : PAD.right) | (n % 40 < 8 ? PAD.cross : 0);
-    if (cam && player.cameraFollows) cam.update(player.position());
-    player.frame(held, cam?.zone?.eid ?? null, cam?.steerYaw ?? 0, cam);
+    const runs = !!cam && player.cameraFollows;
+    if (runs) cam!.update(player.cameraTarget(), held);
+    player.frame(held, cam?.zone?.eid ?? null, cam?.steerYaw ?? 0, cam, runs ? cam!.gameMode : null);
     if (rt.ram.r32(player.object + 0xe8)) animated++;
     for (const d of objectDraws(rt.ram, nsf, rt.drawn)) {
       drawn++;

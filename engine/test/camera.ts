@@ -3,7 +3,9 @@
 // Starts it as zdat_level_start does (spawn record 0: its zone and camera path), then walks a stand-in for the player
 // through every entity of the level, zone by zone in the order the camera paths' links reach the zones, 300 units a
 // frame. Fails the run on a thrown error, a position, rotation or progress that is not a finite number, a camera
-// without a path, or a progress outside its path. Prints how many zones and paths the camera passed through.
+// without a path, or a progress outside its path. Prints how many zones and paths the camera passed through, and
+// counts the frames by camera mode and by follow mode (6, 7, 9: started by the paths' gates). Follow mode 7 waits for
+// a script's message 0x400; after 30 frames the test sends it, as the script would.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { loadNsf } from "../src/nsf.ts";
@@ -28,7 +30,7 @@ const walk = (d: string) => {
 walk(dir);
 files.sort();
 
-let problems = 0, levels = 0, frames = 0, modes = new Map<number, number>();
+let problems = 0, levels = 0, frames = 0, modes = new Map<number, number>(), follows = new Map<number, number>();
 for (const f of files) {
   const id = parseInt(/S0*([0-9A-F]+)\.NSF$/i.exec(f)![1], 16);
   const hex = id.toString(16).toUpperCase().padStart(2, "0");
@@ -74,7 +76,7 @@ for (const f of files) {
   }
   const visitedZones = new Set<number>(), visitedPaths = new Set<string>();
   const target = [...route[0]];
-  let failed = false;
+  let failed = false, waiting = 0;
   for (let k = 1; k < route.length && !failed; k++) {
     const goal = route[k];
     for (let guard = 0; guard < 400; guard++) {
@@ -84,6 +86,10 @@ for (const f of files) {
       const step = Math.min(len, 300 * 256);
       for (let a = 0; a < 3; a++) target[a] += Math.trunc((d[a] / len) * step);
       try {
+        if (cam.followMode === 7 && (waiting = waiting + 1) > 30) {
+          cam.post(0x400, [0]);
+          waiting = 0;
+        }
         cam.update(target);
       } catch (err) {
         bad(`frame ${frames}: ${(err as Error).stack?.split("\n").slice(0, 3).join(" | ")}`);
@@ -110,10 +116,12 @@ for (const f of files) {
       visitedZones.add(cam.zone.eid);
       visitedPaths.add(`${cam.zone.eid}:${cam.path.index}`);
       modes.set(cam.mode, (modes.get(cam.mode) ?? 0) + 1);
+      if (cam.followMode !== 5) follows.set(cam.followMode, (follows.get(cam.followMode) ?? 0) + 1);
     }
   }
   console.log(`${hex}: ${zones.size} zones, camera went through ${visitedZones.size} zones and ${visitedPaths.size} paths`);
 }
-console.log(`${levels} levels, ${frames} frames; frames by camera mode: ${[...modes].sort((a, b) => a[0] - b[0]).map(([m, n]) => `${m}:${n}`).join(" ")}`);
+const list = (m: Map<number, number>) => [...m].sort((a, b) => a[0] - b[0]).map(([k, n]) => `${k}:${n}`).join(" ");
+console.log(`${levels} levels, ${frames} frames; frames by camera mode: ${list(modes)}; in a follow mode: ${list(follows) || "none"}`);
 console.log(problems ? `${problems} problems` : "no problems");
 process.exit(problems ? 1 : 0);

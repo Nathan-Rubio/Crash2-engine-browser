@@ -68,6 +68,21 @@ export class Player {
       };
       const camera = this.camera;
       rt.cameraMessage = (kind, args) => camera.post(kind, args);
+      camera.player = {
+        // FUN_80023084: gool_send_event(0, g_player, event, argc, argv), argv in the camera path's item in memory
+        event: (path, offset, event, argc) => {
+          const p = ram.r32(G.player);
+          if (!p) return;
+          const z = this.zone(path.zone.eid);
+          const item = ram.r32(z + 0x10 + 4 * (ram.r32(ram.r32(z + 0x10) + 0x184) + 3 * path.index));
+          rt.sendEvent(0, p, event, argc, item + offset);
+        },
+        broadcast: (event) => rt.broadcast(0, event, 0, 0, 0),
+        setZone: (eid) => {
+          const p = ram.r32(G.player);
+          if (p) ram.w32(p + 0x18, this.zone(eid));
+        },
+      };
       rt.checkpointCamera = {
         where: () => camera.located(),
         killQueued: () => {
@@ -128,10 +143,13 @@ export class Player {
     zoneEid: number | null,
     steerYaw: number,
     camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][] } | null = null,
+    gameMode: number | null = null,
   ): void {
     if (!this.obj) return;
     const rt = this.rt;
     if (zoneEid !== null) rt.ram.w32(G.currentZone, this.zone(zoneEid));
+    // camera_update (80026CA0), when it ran this frame, set g_gameMode (8006CBB4) from the zone flags
+    if (gameMode !== null) rt.ram.w32(0x8006cbb4 | 0, gameMode);
     rt.ram.w32(0x80060914 | 0, steerYaw);
     if (camera) {
       // camera_setup_matrices (80017BC4): g_cameraPos (800607F4, x.8) and g_cameraRot (80060800); objects that sit
@@ -203,6 +221,13 @@ export class Player {
   /** The model objects the last frame drew (gool_object_render's records), with their matrices and frames. */
   draws(): ObjectDraw[] {
     return objectDraws(this.rt.ram, this.nsf, this.rt.drawn);
+  }
+
+  /** What camera_update follows (80026CA0): Crash's position, or 8006CD70 while g_updateMask has 0x20000. */
+  cameraTarget(): number[] {
+    const ram = this.rt.ram;
+    if (this.obj && ram.r32(G.updateMask) & 0x20000) return [0, 4, 8].map((o) => ram.r32((0x8006cd70 + o) | 0));
+    return this.position();
   }
 
   /** Crash's position (x.8) and his box from the animation frame (data block +0x30..+0x44, relative). */

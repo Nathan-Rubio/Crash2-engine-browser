@@ -67,8 +67,9 @@ for (const f of files) {
   }
   levels++;
   const frame = () => {
-    if (player.cameraFollows) cam.update(player.position());
-    player.frame(0, cam.zone?.eid ?? null, cam.steerYaw, cam);
+    const runs = player.cameraFollows;
+    if (runs) cam.update(player.cameraTarget());
+    player.frame(0, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
   };
   const faults = () => rt.faults.filter((x) => !knownFault(hex, x));
   for (let i = 0; i < 150; i++) frame();
@@ -154,8 +155,9 @@ for (const f of files) {
       for (let a = 0; a < 3; a++) ram.w32(crash + 0x60 + 4 * a, cp[a] + (a === 0 ? -0x6000 : a === 1 ? 0x100 : 0));
       for (const a of [0x84, 0x88, 0x8c]) ram.w32(crash + a, 0);
       for (let k = 0; k < 40 && ram.r32(RECORD0 + 0x34) !== 0; k++) {
-        if (player.cameraFollows) cam.update(player.position());
-        player.frame(k < 4 ? 0x80 : 0, cam.zone?.eid ?? null, cam.steerYaw, cam);
+        const runs = player.cameraFollows;
+        if (runs) cam.update(player.cameraTarget(), k < 4 ? 0x80 : 0);
+        player.frame(k < 4 ? 0x80 : 0, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
       }
       // no save from the spin (another box or the level in the way): drop him onto it instead
       if (ram.r32(RECORD0 + 0x34) !== 0 && ram.r32(c + 4) === 3) {

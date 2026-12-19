@@ -559,9 +559,10 @@ export class WorldView {
     for (let i = 0; i < frames; i++) {
       // main_loop's order: camera_update on Crash's last position (while g_updateMask has 2: Crash's deaths clear
       // it, so the camera stays put), then gool_update_all (Crash moves)
-      if (!this.player || this.player.cameraFollows) cam.update(this.target);
+      const runs = !this.player || this.player.cameraFollows;
+      if (runs) cam.update(this.player ? this.player.cameraTarget() : this.target, this.held);
       if (this.player) {
-        this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam);
+        this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
         this.target.splice(0, 3, ...this.player.position());
       }
     }
