@@ -38,6 +38,8 @@ export const G = {
   levelId: 0x8005f3ec | 0, // g_levelId
   spawnIndex: 0x8006cd7c | 0, // g_spawnIndex
   gameTimer: 0x80060944 | 0, // g_gameTimer: +1 per frame in frame_end (800164AC); 8005F180 is g_paused
+  paused: 0x8005f180 | 0, // g_paused (gp+4): main_loop's pause
+  pauseObject: 0x8006cba0 | 0, // g_pauseObject (GOOL g[12]): the pause screen, DispC subtype 4
   rand: 0x8005f29c | 0, // opcode 0x10's two seed words
   refToggle: 0x8005f290 | 0, // gool_operand_ref_c's scratch slot toggle (slots 1F800040 / 1F800044)
   refToggle2: 0x8005f298 | 0, // FUN_80036E30's toggle; its slot pointer is at 8005F294
@@ -709,7 +711,7 @@ export class GoolRuntime {
     this.broadcast(0, 0x2900, 0, 0, 0);
     ram.w32(0x8005f1f4 | 0, reload ? 1 : 0);
     ram.w32(0x800675ac | 0, 2);
-    ram.w32(0x8005f180 | 0, 0);
+    ram.w32(G.paused, 0);
     ram.w32(0x8005f3b8 | 0, 0);
     if (level === 2 || (level - 0x3b) >>> 0 < 2) ram.w32(0x8006cb98 | 0, ram.r32(0x8006cbb4 | 0));
     return { memory: ram.bytes(KEEP_START, KEEP_END - KEEP_START).slice(), reload };
@@ -1214,7 +1216,6 @@ export class GoolRuntime {
   frame(): void {
     const ram = this.ram;
     ram.w32(G.frameCount, ram.r32(G.frameCount) + 1); // g_frameCount = clock / 0x22, one per frame
-    ram.w32(G.gameTimer, ram.r32(G.gameTimer) + 1);
     // gool_scratchpad_setup 80019F08: dt (the previous frame's, 0x22 in the fixed 60 Hz step) clamped to 0x66
     ram.w32(SP.dt, 0x22);
     ram.w32(SP.timer, ram.r32(G.gameTimer));
@@ -1228,13 +1229,61 @@ export class GoolRuntime {
         const list = G.objectLists + 8 * i;
         for (let o = ram.r32(list + 4); o; ) {
           const next = ram.r32(o + 0x48);
-          this.updateTree(o, 1);
+          this.updateTree(o, ram.r32(G.paused) === 0 ? 1 : 0); // gool_update_all(!g_paused)
           // a checkpoint restore during this update can remove the next object (to the free list): stop the list there
           o = next && ram.r32(next + 0x44) === list ? next : 0;
         }
       }
     }
     this.frameEnd();
+  }
+
+  /** g_frameCount when the game paused: main_loop puts the clock back to it when the pause screen has closed. */
+  private pausedClock = 0;
+
+  /** g_paused (8005F180). */
+  get paused(): boolean {
+    return this.ram.r32(G.paused) !== 0;
+  }
+
+  /**
+   * main_loop's pause (80011800, at the top of each frame, before the level switch). Start pressed (pad 0's pressed
+   * buttons 80069944 & 0x800), or the game still paused with the pause screen gone, flips g_paused, unless a demo
+   * plays (8006CD14), the screen fades (8006CD18) or 8006CC98 is 0 (FUN_8002F228 sets it). Pausing spawns the pause
+   * screen (gool_object_spawn(list 7 8006CB50, DispC, subtype 4), kept in g_pauseObject; a failed spawn leaves the
+   * game running) and keeps the clock (g_curFrame+0xC, g_vsyncTicks). Start while it is open sends it event 0xC00 and
+   * the game stays paused: the screen closes itself (DispC state 19) and clears g_pauseObject, and the next frame
+   * unpauses and puts the clock back, so g_frameCount goes on from where the pause began. 8005F18C (1 paused, −1 on
+   * leaving, else 0) is for the sound and is not kept here.
+   */
+  pauseCheck(): void {
+    const ram = this.ram;
+    const paused = ram.r32(G.paused);
+    const pauseObject = ram.r32(G.pauseObject);
+    if (!(ram.r32(0x80069944 | 0) & 0x800) && (paused !== 1 || pauseObject !== 0)) return;
+    if (ram.r32(0x8006cd14 | 0) !== 0 || ram.r32(CK.fade) !== 0 || ram.r32(0x8006cc98 | 0) === 0) return;
+    if (paused !== 0) {
+      ram.w32(G.paused, 0);
+      if (pauseObject === 0) ram.w32(G.frameCount, this.pausedClock);
+      else {
+        const argv = this.scratch(1);
+        ram.w32(argv, 0);
+        this.sendEvent(0, pauseObject, 0xc00, 1, argv);
+        this.releaseScratch(1);
+        ram.w32(G.paused, 1);
+      }
+    } else {
+      ram.w32(G.paused, 1);
+      if (pauseObject !== 0) return;
+      const obj = this.spawn(G.objectLists + 8 * 7, 4, 4, 0, 0, false);
+      ram.w32(G.pauseObject, obj);
+      if (obj > -0xff) {
+        ram.w32(G.paused, 0);
+        ram.w32(G.pauseObject, 0);
+        return;
+      }
+      this.pausedClock = ram.r32(G.frameCount);
+    }
   }
 
   /** The fade frame_end drew this frame: 0 none, else the level subtracted (or added, `fadeAdds`) from the screen. */
@@ -1251,6 +1300,7 @@ export class GoolRuntime {
   private frameEnd(): void {
     const ram = this.ram;
     const mask = ram.r32(G.updateMask);
+    if (ram.r32(G.paused) === 0 && mask & 0x1000) ram.w32(G.gameTimer, ram.r32(G.gameTimer) + 1);
     let fade = ram.r32(CK.fade);
     let drawn = 0;
     if (fade !== 0) {
@@ -1373,7 +1423,7 @@ export class GoolRuntime {
       const category = ram.r32(ram.r32(ram.r32(obj + 0x0c) + 0x10) + 4);
       if (category === 0x100) {
         // the player's category: effect 4 blinks it, every other frame (unless paused)
-        if (mask & 0x10) on = ram.r32(G.gameTimer) & 1 || ram.r32(0x8005f180 | 0) || ram.r32(obj + 0x108) !== 4 ? 1 : 0;
+        if (mask & 0x10) on = ram.r32(G.gameTimer) & 1 || ram.r32(G.paused) || ram.r32(obj + 0x108) !== 4 ? 1 : 0;
       } else if (category === 0x200) on = mask & 0x200;
       else if (category === 0x300 || category === 0x500 || category === 0x600) on = mask & 0x40;
       else if (category === 0x400 || category === 0x900) on = mask & 0x800;

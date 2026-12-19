@@ -72,7 +72,9 @@ Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates st
 Next: the other zone renderers (0x200, 0x100, 0x40,
 DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
 room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
-again); main_loop's pause on Start.
+again).
+The pause ported (2026-12-19; `runtime.ts` pauseCheck, section "Game loop", main_loop step "Pause"; `test/pause.ts`):
+Start (Enter on the developer page) opens the pause screen in every level but the intro's cutscenes.
 The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
 on record 0, outside the room, and fall through the floor again and again.
 Level switches ported (section "Level switches"; `runtime.ts` levelRequest / leaveLevel, `player.ts` levelChange,
@@ -267,8 +269,25 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
 1. Once: `game_globals_init?` (8002EFE4), `nsf_open(&g_nsfState, level)`, `level_preload_common_gool` (8002EE48).
 2. Every frame:
    - Pause: Start (`g_padButtons? & 0x800`, 80069944) toggles `g_paused` (8005F180 = gp+4) and spawns the pause
-     object (`gool_object_spawn(list 1, type 4, subtype 4)`, kept in `g_pauseObject` 8006CBA0); unpausing sends it
+     object (`gool_object_spawn(list 7 8006CB50, type 4, subtype 4)`, kept in `g_pauseObject` 8006CBA0); unpausing sends it
      event 0xC00.
+     Exactly (80011838-8001199C): the toggle runs when Start is pressed or when the game is paused with no pause
+     object, and never while a demo plays (8006CD14), the screen fades (8006CD18) or 8006CC98 is 0 (FUN_8002F228 sets
+     it to 1; the intro's script clears it during its cutscenes). Pausing with no
+     pause object spawns it (a failed spawn leaves the game running) and keeps the clock (g_curFrame+0xC in 8005F2C8,
+     g_vsyncTicks in 8005F2C4) and sets 8005F18C = 1. Start while the object is there sends it event 0xC00 with one
+     argument 0 and keeps g_paused at 1: the pause screen (DispC state 18, flags 0x100000, so it runs while paused)
+     goes to state 19, fades g[73] from 8 to 0, puts g[4] (g_updateMaskNext) back, clears g[12] and ends; the next
+     frame finds "paused, no pause object", unpauses, puts the clock back (so g_frameCount goes on from the pause) and
+     sets 8005F18C = −1. State 18 clears g[4] & 0xF7FBDFFE as it opens: no world (bit 0), no objects that do not run
+     while paused (0x8000000); its children (subtypes 20, 21, 23, 18) draw the level name, Resume / Options / Warp
+     Room and the crystal, gem and percentage panels. frame_end (8001645C) adds to g_gameTimer only when not paused
+     and g_updateMask has 0x1000; the engine used to add every frame.
+     Ported as `GoolRuntime.pauseCheck` (8005F18C, the sound's, is not kept), run by the page before the level
+     switch; the camera and the world's animated textures stand while paused. Checked by `test/pause.ts` on every
+     level with Crash: 32 pause and unpause (Crash and g_gameTimer stand, the clock is put back); the intro (1C)
+     refuses (8006CC98 = 0) and the warp room has no g_player in that test. In the browser (0A): the screen shows,
+     Start closes it, and Warp Room asks for level 02.
    - Three empty debug hooks (80011E80/88/90, `jr ra`) around the frame.
    - `demo_start?` (8002FDCC) when `g_pendingDemo?` (8005F388) is set (spawns type 4 subtype 8).
    - Level switch: `g_nextLevelId` (8005F3F0) != -1, or game mode 0x200/0x300/0x400 (prints "dead", next = 0x3B):
@@ -978,7 +997,7 @@ entity has flag 8; otherwise it becomes an ordinary box (subtype 10): the checkp
 flag) instead of the program image, or boots with game_globals_init; `levelRequest()` / `leaveLevel()` are main_loop's
 steps; `Player.levelChange()` asks each frame; the view stops and the page opens the level asked for (from the files
 given; it says so when the level is not among them) with the carried memory. Enter is Start on the developer page (the
-scripts read it; main_loop's own pause is not ported).
+scripts read it; main_loop's own pause is ported since: section "Game loop").
 
 **Checked** (`test/levelchange.ts`): level 02's menu (X) reloads 02 with the memory carried, twice; the title (3C),
 after its intro and Start, asks for 1C (the intro), whose X skips to the warp room (02); the intro played through

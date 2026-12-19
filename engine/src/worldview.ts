@@ -548,8 +548,8 @@ export class WorldView {
     }
     if (this.player) {
       // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin), L for circle, I
-      // for triangle (the HUD), Enter for Start (the scripts' Start: the title, the menus; main_loop's own pause on
-      // Start is not ported), Backspace for Select (as the Crash 1 page)
+      // for triangle (the HUD), Enter for Start (the scripts' Start and main_loop's pause, GoolRuntime.pauseCheck;
+      // the title, the menus), Backspace for Select (as the Crash 1 page)
       const any = (...codes: string[]) => codes.some((c) => this.keys.has(c));
       this.held = (any("ArrowUp", "KeyW") ? PAD.up : 0) | (any("ArrowDown", "KeyS") ? PAD.down : 0) |
         (any("ArrowLeft", "KeyA") ? PAD.left : 0) | (any("ArrowRight", "KeyD") ? PAD.right : 0) |
@@ -568,9 +568,16 @@ export class WorldView {
   /** One game frame of the game camera, then the view from it (game) or behind the stand-in (orbit). */
   private follow(frames: number): void {
     const cam = this.camera;
-    if (!cam || this.cameraMode === "free") return;
+    if (!cam || this.cameraMode === "free") {
+      this.timer += frames;
+      return;
+    }
     for (let i = 0; i < frames && this.levelAsked === null; i++) {
-      // main_loop's level switch first (80011A6C): the page loads the level asked for, with what this one carries
+      // main_loop's pause first (Start), then its level switch (80011A6C): the page loads the level asked for, with
+      // what this one carries
+      this.player?.pauseCheck();
+      // the world's animated textures run on g_gameTimer, which frame_end holds while paused
+      if (!this.player?.paused) this.timer++;
       const change = this.player?.levelChange();
       if (change) {
         this.levelAsked = change.level;
@@ -631,7 +638,6 @@ export class WorldView {
     this.move(seconds);
     let frames = 0;
     for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) frames++;
-    this.timer += frames;
     this.follow(frames);
     if (this.canvas.clientWidth && this.canvas.clientHeight) this.render();
   };

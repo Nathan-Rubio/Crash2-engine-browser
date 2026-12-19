@@ -204,9 +204,23 @@ export class Player {
     return (this.rt.ram.r32(G.updateMask) & 1) !== 0;
   }
 
-  /** Whether camera_update runs this frame (main_loop: with a player and g_updateMask & 2; Crash's deaths clear it). */
+  /**
+   * Whether camera_update runs this frame (main_loop: not while paused, and with a player only while g_updateMask has
+   * 2: Crash's deaths clear it).
+   */
   get cameraFollows(): boolean {
+    if (this.rt.paused) return false;
     return !this.obj || (this.rt.ram.r32(G.updateMask) & 2) !== 0;
+  }
+
+  /** main_loop's pause, at the top of the frame (see GoolRuntime.pauseCheck). */
+  pauseCheck(): void {
+    if (this.obj) this.rt.pauseCheck();
+  }
+
+  /** g_paused (8005F180): only the pause screen and objects flagged to run through it update. */
+  get paused(): boolean {
+    return this.rt.paused;
   }
 
   /**
