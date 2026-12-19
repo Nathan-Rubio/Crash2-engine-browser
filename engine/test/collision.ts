@@ -4,7 +4,9 @@
 // collision gives Crash (+0x18), as the camera makes it follow him in the game. Checks:
 // - no script faults;
 // - Crash (WillC) lands on a floor (+0xA8 & 1) at least once, where the zones have any collision cell in the column
-//   of his start (in levels 07, 09 and 1C they have none: the start is placed some other way, not ported);
+//   of his start (in levels 07, 09 and 1C they have none: WillC's start reads the level ID, g[0], and in 07 (CortC)
+//   and 09 (NGinC) goes to states of its own (77/78 in WiliC, 123 in Wil9C), in the intro 1C waits in state 132
+//   through the cutscenes, then the script puts him at home);
 // The start is the spawn record zdat_level_start (8001F9C4) picks (rt.levelStart(): in the warp room, level 02, by the
 // level Crash came from, not record 0).
 // - his position stays a number.

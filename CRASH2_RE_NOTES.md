@@ -70,8 +70,7 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
 Next: the other zone renderers (0x200, 0x100, 0x40,
-DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); level
-1C's start (Crash falls from the sky and dies until the lives run out: the intro, see "Level switches"); the warp
+DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
 room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
 again); level_preload_common_gool's four DispC objects (the HUD); main_loop's pause on Start.
 The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
@@ -79,6 +78,8 @@ on record 0, outside the room, and fall through the floor again and again.
 Level switches ported (section "Level switches"; `runtime.ts` levelRequest / leaveLevel, `player.ts` levelChange,
 the page opens the level asked for; `test/levelchange.ts`): the title (3C) goes to the intro (1C) on Start, and on to
 3B when the lives run out.
+GOOL g[0], the level ID, is set as the game does (section "The level ID, g[0]"): the intro (1C) plays its cutscenes
+and leaves Crash playing at home, X skips it to the warp room; the scripts' other level tests now run too (07, 09).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -92,16 +93,19 @@ the page opens the level asked for; `test/levelchange.ts`): the title (3C) goes 
 | 80014C68 | nsf_open(state, level) | reads the NSD, trims it to the header, makes the hash buckets pointers, runs handler slot 0 of every type, allocates up to 21 pages of 64 KB, then handler slot 1 |
 | 80014B44 | nsd_find_entry(eid) | bucket `(eid >> 15) & 0xFF`, walk the table until the EID matches (no bound) |
 | 80014B90 | nsd_find_entry_checked(eid) | same, returns -10 past the entry count |
-| 8001F9C4 | zdat_level_start | ZDAT handler slot 1: picks the spawn record, resolves its zone, starts the camera on its path |
+| 8001F9C4 | zdat_level_start | LDAT handler slot 1 (see "Entry types": the table's records start with the name): picks the spawn record, resolves its zone, starts the camera on its path |
+| 8001EE64 | gool_objects_init? | OPAT handler slot 0 (nsf_open): g_player 0, the object pool (0x60 objects of 0x23C at 8006CB14, free list 8006CB58), the player object (0x33C, 8005F388), the eight object lists (not yet set in Ghidra) |
+| 8001F018 | gool_level_id_set? | OPAT handler slot 1 (nsf_open, after zdat_level_start): GOOL g[0] (8006CB70) = level header +8 (the level ID) << 8 (not yet set in Ghidra) |
+| 8001EFD8 | gool_objects_free? | OPAT handler slot 4 (nsf_close): frees the pool and the player object, g_player 0 (not yet set in Ghidra) |
 | 8002EE48 | level_preload_common_gool | right after nsf_open: GOOL map slots 0, 5, 0x1D, 0x22, 3, 4, 9 (not in levels 0x28, 0x29, 0x3B, 0x3C) |
 | 8002EFE4 | game_globals_init? | once as main_loop starts: the lasting globals (lives 0x400 at 8006CBEC, 8006CBC0 = 99, ...), g_gameMode 0, then FUN_8002F0DC(1) (not yet set in Ghidra) |
 | 8002F0DC | game_new? | (1): a new game: the progress globals, box records (80069718) and saved entity records cleared; GOOL command 11 (not yet set in Ghidra) |
-| 8001521C | nsf_close | handler slot 3 of every entry type, frees the pages and the NSD (not yet set in Ghidra) |
+| 8001521C | nsf_close | handler slot 4 (+0x18) of every entry type, frees the pages and the NSD (not yet set in Ghidra) |
 | 80049254 | sprintf | |
 | 80011E24 | world_render_set_default_handlers | fills the render mode struct 80062A18 (+0x14..+0x20) with 80042420 / 800426A0 / 80042548 / 80042818 |
 | 80020A24 | world_render_mode_from_zone? | sets the other render modes from the zone's flags (camera property 0x185); 800214D0 is inside it (the 0x20 branch), not a function |
 | 80016F44 | entry_textures_patch(entry, ?, eid) | runs texture_records_patch for each of an entry's texture records |
-| 80017198 | wgeo_on_load | WGEO handler slot 3: `entry_textures_patch(entry, 1, 0x6396347F)` |
+| 80017198 | wgeo_on_load | WGEO handler slot 2: `entry_textures_patch(entry, 1, 0x6396347F)` |
 | 80018474 | texture_records_patch(record, pages) | fills in each record's VRAM bits from its page's VRAM descriptor (see "World geometry") |
 | 800200A8 | camera_set_path(zone, path, progress, flags) | see "Zones and the game camera" |
 | 80026CA0 | camera_update | per frame: bounds, look states, messages, then the mode's function |
@@ -759,7 +763,9 @@ H − 1 (swimmers approach at 20000 per step with value_approach 8001E5FC and ge
 with the D-pad up/right/down/left and jumps): Crash lands and walks in all 30 normal levels (92 to 452 frames on the
 ground, 2,800 to 9,700 units from the start), walls stop him at times (levels 0C, 17, 1B, 24). In levels 02 (warp
 room, 32 spawn records), 07, 09 and 1C the start has no collision cell in its column at all (in 02, 1C even outside
-the start zone's box), so the start must be set up by code not ported yet. Level 03 (Tiny) used to end in a script
+the start zone's box). Since g[0] is set (2026-12-19, "The level ID, g[0]"): in 07 and 09 WillC goes to states of
+its own (77/78 in WiliC, 123 in Wil9C, levels with CortC / NGinC), and in 1C it waits through the intro's cutscenes
+and is then put at home; the warp room's start is the spawn record choice. Level 03 (Tiny) used to end in a script
 loop (Taz3C's event 3 handler @182 picking a platform in state 1 while all were still rising); since the GOOL
 operations and deaths work (update mask 0x0C01FFFF, g_nextLevelId −1) no test meets it, and on 2026-12-17 it left
 test/known.ts: Tiny's 9 platforms rise (state 4), settle (state 1) and Taz3C goes on to state 2. In the browser (level 11), Crash slides on ice and clears the gap at z 173,950-172,900 when he jumps at the
@@ -940,10 +946,10 @@ entity has flag 8; otherwise it becomes an ordinary box (subtype 10): the checkp
   level 1C, then level 3B, GamOC).
 - **Before closing:** gool_broadcast_event(0, 0x2900) to every object; −2 means a reload of the checkpoint's level
   (record 0 +0x30, 80060988) and sets 8005F1F4 = 1 (zdat_level_start then takes record 0's zone, path and progress);
-  800675AC = 2; nsf_close (8001521C: handler slot 3 of every entry type, frees the pages); g_paused and 8005F3B8 0;
+  800675AC = 2; nsf_close (8001521C: handler slot 4 of every entry type, frees the pages); g_paused and 8005F3B8 0;
   for levels 2, 0x3B and 0x3C, g[10] (8006CB98) = g_gameMode.
 - **Opening:** nsf_open (80014C68: g_nextLevelId −1, g_player 0, g_levelId (8005F3EC) the level, the NSD, the
-  pages, handler slots 0 and 1, zdat_level_start among them), level_preload_common_gool (8002EE48: four DispC objects
+  pages, handler slots 0 and 1: zdat_level_start, then OPAT's 8001F018 setting GOOL g[0] to the level ID << 8), level_preload_common_gool (8002EE48: four DispC objects
   in list 8006CB20, subtypes 0, 1, 5, 0x16, kept at 8006CB8C / 88 / A8 / E4, not in levels 0x28, 0x29, 0x3B, 0x3C;
   then FUN_8002F228(1)); after a reload g_nextLevelId −1 and level_restore_checkpoint (8002F6C8) of record 0.
 - **What lasts:** everything in the program's own memory (its globals, the GOOL globals 8006CB70.., the box records
@@ -962,14 +968,42 @@ given; it says so when the level is not among them) with the carried memory. Ent
 scripts read it; main_loop's own pause is not ported).
 
 **Checked** (`test/levelchange.ts`): level 02's menu (X) reloads 02 with the memory carried, twice; the title (3C),
-after its intro and Start, asks for 1C (the intro: Crash falls from Cortex's ship and dies over and over, as his
-start in 1C has no floor: not ported), whose lives run out after 4 deaths and which asks for 3B; every level opened
-again by a switch to itself has Crash back, without faults, and the lasting globals and box records come through
-unchanged. In the browser: the title → 1C → 3B, the page following each switch. Not checked: the real game's 1C (does
-Crash fall into the warp room, and how), level 3B's screen (sprites and text, not drawn: black), a reload (−2).
+after its intro and Start, asks for 1C (the intro), whose X skips to the warp room (02); the intro played through
+leaves Crash playing at home; every level opened again by a switch to itself has Crash back, without faults, and the
+lasting globals and box records come through unchanged. In the browser: the title → 1C → 3B, the page following each
+switch (before g[0] was set: Crash then fell and died in 1C until the lives ran out, which asked for 3B). Not
+checked: level 3B's screen (sprites and text, not drawn: black), a reload (−2).
 
 **Not ported:** zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C, zone header +0x27C), the page release,
 the camera_set_path branch that spawns the player when no list did, game over (the routine at WillC 0 with 2).
+
+### The level ID, g[0] (2026-12-19)
+
+GOOL g[0] (8006CB70) is the level ID << 8. nsf_open sets it through the OPAT entry type's handler slot 1 (8001F018:
+level header +8 << 8; it returns −14 when header +4 is 0, else −0xFF), after zdat_level_start. The engine never
+set it, so every script saw level 0: WillC's start (state 0) and its warp-in (state 69) test it for their level's own
+behaviour, and so do others. Now set in `GoolRuntime`'s constructor (nsf_open part).
+
+**The intro, level 1C** (IntOC, WillC, WilsC): WillC state 0 for level 28 sets g[74] = 0, spawns IntOC subtype 0
+(the director; g[126] = it), and state 69 goes, while g[36] is 0, to state 132, whose code is in WilsC: no physics
+(mode 0) until g[119] & 4 is clear, then Crash is put at home (WilsC c[410..412]: 26400, 3600, 113700), plays the
+sleep and waking animations, waiting for event 8 (IntOC), then g[74] = 1, record 0 saved there (command 0,
+checkpoint_save 8002F34C) and state 42, play. IntOC 0 clears g[4] bits 2 and 0x800000 (no camera_update; 0x800000 is the
+fade's add mode) and runs its timeline on v39: zone Ia (Cortex falling, IntOC 1 / 2), Ib (the cave, the Master Crystal),
+xx (one year later: text, not drawn), Ic (the space station), Id (N. Gin, the crystal), Ie / If (Cortex at the
+window), then zone 01, Crash's home (Coco, IntOC 3), about 1,730 frames; Crash plays from about frame 2,200. Its
+transition (sub_0A3) after 135 frames takes X or Start to state 1: fade out, then g_nextLevelId 2 (the warp room).
+The jungle past his home (zones 02-13: crates, fruit, an armadillo) ends at a WarpC (obj_warp_out), not walked yet.
+
+**Checked:** `test/levelchange.ts` (Start on the title, X in the intro → level 02; the intro played to its end: Crash
+in state 1 at home); `test/death.ts` waits out state 132 in 1C, then Crash dies and comes back at home. In the
+browser: Cortex falling, the cave, the space station, N. Gin and the crystal, Cortex at the window, Crash asleep with
+Coco, then Crash standing, playable. Test counts moved with g[0]: spawns 32,896 / kills 30,621 (were 31,513 / 29,246),
+mode 10 draws 3,561 (were 4,115). `test/gool.ts` and `test/physics.ts` now spare Crash's own objects when they clear a
+zone: in the warp room a killed DoctC left Crash's creator (obj+0x50, which DoctC sets to itself) pointing at a WillC
+subtype 5 that took its place, and event 0xF arg 4 (WillC's handler @D2A forwards it to the creator) went back and
+forth for ever. Not checked: the real game in DuckStation, the black frames between scenes (fades, or text not drawn),
+the intro's end (WarpC).
 
 ## The entity spawn queue (checked 2026-12-16 in Ghidra; ported in `engine/src/gool/spawnqueue.ts` and `gamecamera.ts`, checked on every level by `engine/test/spawns.ts`)
 
@@ -1552,8 +1586,12 @@ kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
   Crash came back from, table 8005B914, see "Zones and the game camera"), most levels 1-12.
 - GOOL map: the common object types keep Crash 1's numbers: 0 WillC (Crash), 3 FruiC, 4 DispC, 5 DoctC (Aku Aku),
   9 PartC, 0x1D ShadC, 0x22 BoxsC; level 3C (boot level) maps 4 DispC, 9 PartC, 0x33 TitOC, 0x3E GamOC.
-- **Entry types** (handler table 8005B1E0, 22 records × 0x1C: an 8-byte name, then five handlers; WGEO slot 3 is
-  wgeo_on_load 80017198, TGEO slot 3 is 80017358): 1 SVTX,
+- **Entry types** (handler table 8005B1D8, 22 records × 0x1C: an 8-byte name, then five handlers at +8..+0x18; record
+  0 is "NONE", whose handlers are 800161F8 / 800162FC; nsf_open runs slot 0 (8005B1E0 + 0x1C·i) and then slot 1
+  (8005B1E4), nsf_close slot 4 (8005B1F0); TGEO slot 2 is 80017358, WGEO slot 2 wgeo_on_load 80017198, LDAT slot 1
+  zdat_level_start 8001F9C4, ZDAT slots 2 / 3 8001FDDC / 8001FF30, OPAT slots 0 / 1 / 4 the GOOL object system
+  8001EE64 / 8001F018 / 8001EFD8 (OPAT has no entries: its handlers run anyway), GOOL slot 2 800189C4. Corrected
+  2026-12-19: earlier notes read the name as the record's end and called these slots 3 and ZDAT's): 1 SVTX,
   2 TGEO, 3 WGEO, 4 SLST, 5 TPAG, 6 LDAT, 7 ZDAT, 8 CPAT, 9 BINF, 10 OPAT, 11 GOOL, 12 ADIO, 13 MIDI, 14 INST,
   15 **VCOL** (Crash 1: IMAG), 16 LINK, 17 MDAT, 18 IPAL, 19 PBAK, 20 **SDIO** (Crash 1: CVTX), 21 **VIDO** (new), 22
   unnamed (has handlers, no entries). Used on the disc: SVTX 4018, TGEO 2156, WGEO 696, SLST 1990, TPAG 389, ZDAT

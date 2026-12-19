@@ -4,7 +4,9 @@
 // Runs a script of steps: `boot XX` opens level XX as the game's first level (game_globals_init), `run N` runs N
 // frames, `press B N` holds pad bits B for N frames; whenever the level asks for another one, it is opened at once
 // with what the old one carries. The default script plays the warp room's start (level 02: X closes the memory card
-// menu, which asks for level 02 again) and the title (level 3C: Start after the intro). Checks:
+// menu, which asks for level 02 again), the title (level 3C: Start after its intro opens the game's intro, level 1C,
+// whose X skips to the warp room) and the intro played to its end (Crash at home, playing). `expect XX` checks the
+// level by then, with Crash playing. Checks:
 // - no script faults; each switch opens a level that exists, with g_nextLevelId −1 after it
 // - the lasting globals survive a switch (the GOOL globals g[0]..g[160] other than the ones nsf_open / zdat_level_start
 //   / FUN_8002F228 set), and the box records (80069718)
@@ -73,10 +75,11 @@ function open(id: number, carry: LevelCarry | null): Level | null {
 }
 
 // globals a level switch sets anew: the attempt state (FUN_8002F228(1)), g_updateMask and g_updateMaskNext and the
-// spawn index (zdat_level_start), g_gameMode (the camera writes it each frame)
+// spawn index (zdat_level_start), the level ID (g[0]), g_gameMode (the camera writes it each frame)
 const F228 = [0x8006cc94, 0x8006cc68, 0x8006cc74, 0x8006cca0, 0x8006cc98, 0x8006cd68, 0x8006cd90, 0x8006cd9c, 0x8006cda0,
   0x8006cb84, 0x8006cc00, 0x8006cd40, 0x8006cd20, 0x8006cc84, 0x8006cdb4, 0x8006cdb8, 0x8006cd1c, 0x8006cd18];
 const RESET = new Set([...F228.map((a) => (a - 0x8006cb70) / 4),
+  0, // the level ID << 8 (the OPAT entry type's open handler 8001F018)
   4, 9, 131, // g_updateMaskNext (8006CB80), g_updateMask (8006CB94), g_spawnIndex (8006CD7C)
   17, // g_gameMode (8006CBB4): level 3B's GamOC sets it as it starts
   160, // 8006CDF0: entity_spawn's last stacked box, set as the new level spawns its boxes
@@ -113,14 +116,20 @@ const step = (held: number) => {
   frames++;
 };
 
-const steps = (script ?? "boot 02; run 200; press cross 3; run 200; press cross 3; run 100; boot 3C; run 1500; press start 3; run 600")
+const steps = (script ?? "boot 02; run 200; press cross 3; run 200; press cross 3; run 100; expect 02; " +
+  "boot 3C; run 1500; press start 3; run 200; press cross 3; run 30; expect 02; boot 1C; run 2400; expect 1C")
   .split(";").map((s) => s.trim().split(/\s+/));
 for (const [what, a, b] of steps) {
   if (what === "boot") {
     level = open(parseInt(a, 16), null);
     frames = 0;
   } else if (what === "run") for (let i = 0; i < Number(a); i++) step(0);
-  else if (what === "press") {
+  else if (what === "expect") {
+    // the level it should be in by now, with Crash playing (alive, his script out of the intro's state 132)
+    if (!level || level.id !== parseInt(a, 16)) bad(`expected level ${a}, in ${level ? hex(level.id) : "none"}`);
+    else if (level.player.object && (!level.player.alive || level.player.runtime.ram.r32(level.player.object + 0x1c) === 132))
+      bad(`level ${a}: Crash not playing (${level.player.info()})`);
+  } else if (what === "press") {
     const bits = a.split("+").reduce((m, k) => m | (PAD[k as keyof typeof PAD] ?? Number(k)), 0);
     for (let i = 0; i < Number(b); i++) step(bits);
   }

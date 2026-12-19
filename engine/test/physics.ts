@@ -95,7 +95,15 @@ for (const f of files) {
     ram.w32(G.currentZone, z);
     for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
     for (let i = 0; i < 30; i++) rt.frame();
-    for (const o of rt.objects()) if (o !== ram.r32(G.player) && ram.r32(o + 0x44) !== 0) rt.kill(o, false);
+    // remove the zone's objects, but not Crash's own (his Aku Aku mask DoctC, his shadow): the game's spawn queue
+    // never kills those, and a killed Aku Aku would leave Crash's creator (obj+0x50, which DoctC sets to itself)
+    // pointing at whatever object takes its place
+    const crash = ram.r32(G.player);
+    const his = (o: number) => {
+      for (let p = ram.r32(o + 0x44); (p >>> 0) >= 0x80100000; p = ram.r32(p + 0x44)) if (p === crash) return true;
+      return false;
+    };
+    for (const o of rt.objects()) if (o !== crash && ram.r32(o + 0x44) !== 0 && !his(o)) rt.kill(o, false);
   }
   const faults = rt.faults.filter((f) => !knownFault(id, f)); // test/known.ts
   if (faults.length) bad(`${id}: ${faults.length} script faults, first: ${faults[0]}`);

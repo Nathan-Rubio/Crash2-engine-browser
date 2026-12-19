@@ -82,7 +82,15 @@ for (const id of ids) {
           rt.faults.push(`stack out of its area (object entry ${rt.entryOf(o).toString(16)}, sp ${(sp - o).toString(16)}, fp ${(fp - o).toString(16)})`);
       }
     }
-    for (const o of rt.objects()) if (o !== ram.r32(G.player) && ram.r32(o + 0x44) !== 0) rt.kill(o, false);
+    // remove the zone's objects, but not Crash's own (his Aku Aku mask DoctC, his shadow): the game's spawn queue
+    // never kills those, and a killed Aku Aku would leave Crash's creator (obj+0x50, which DoctC sets to itself)
+    // pointing at whatever object takes its place
+    const crash = ram.r32(G.player);
+    const his = (o: number) => {
+      for (let p = ram.r32(o + 0x44); (p >>> 0) >= 0x80100000; p = ram.r32(p + 0x44)) if (p === crash) return true;
+      return false;
+    };
+    for (const o of rt.objects()) if (o !== crash && ram.r32(o + 0x44) !== 0 && !his(o)) rt.kill(o, false);
   }
   const newFaults = rt.faults.slice(before).filter((f) => !knownFault(id, f)); // test/known.ts
   for (const f of newFaults) faults.set(f.replace(/pc [0-9a-f]+/, "pc …"), (faults.get(f.replace(/pc [0-9a-f]+/, "pc …")) ?? 0) + 1);

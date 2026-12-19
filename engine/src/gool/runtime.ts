@@ -206,6 +206,10 @@ export class GoolRuntime {
     // g_levelId (8005F3EC) the level opened
     ram.w32(G.nextLevelId, -1);
     ram.w32(G.levelId, ram.r32(header + 8));
+    // the GOOL entry type's handler slot 1 (8001F018, which nsf_open runs after ZDAT's zdat_level_start): GOOL g[0]
+    // (8006CB70) = the level ID << 8, which the scripts test for their level's own behaviour (WillC's start in the
+    // intro 1C, the warp room's, ...)
+    ram.w32(G.globals, ram.r32(header + 8) << 8);
     this.attemptReset(true);
     // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
     // other zone setups, FUN_800214D0 and the like, are not ported)

@@ -77,8 +77,11 @@ for (const f of files) {
   // the level start's record 0
   const zoneOf = (o: number) => ram.r32(ram.r32(o + 0x18) + 4);
   const recPos = () => [0, 4, 8].map((o) => ram.r32(RECORD0 + o));
-  const recZone = ram.r32(RECORD0 + 0x24);
   if (ram.r32(RECORD0 + 0x34) !== 1) bad(`record 0 is not a level start (+0x34 = ${ram.r32(RECORD0 + 0x34)})`);
+  // in the intro (1C) Crash waits in WillC state 132 (its code in WilsC) through the cutscenes, until the script puts
+  // him at home and saves record 0 there (command 0, checkpoint_save)
+  for (let i = 0; i < 3000 && ram.r32(crash + 0x1c) === 132; i++) frame();
+  const recZone = ram.r32(RECORD0 + 0x24);
   if (!recZone) bad("record 0 has no zone");
 
   // death: event 0x900, then up to 400 frames for the fade, the restore and the fade in
