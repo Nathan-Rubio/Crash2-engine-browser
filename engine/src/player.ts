@@ -6,7 +6,7 @@
 // g_cameraPos / g_cameraRot, as main_loop has them.
 // The objects the runtime queued for drawing each frame come out of draws() (objmesh.ts) for the view.
 import type { Nsf } from "./nsf.ts";
-import { G, GoolRuntime } from "./gool/runtime.ts";
+import { G, GoolRuntime, type LevelCarry } from "./gool/runtime.ts";
 import { SpawnQueue } from "./gool/spawnqueue.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { objectDraws, type ObjectDraw } from "./objmesh.ts";
@@ -27,12 +27,15 @@ export class Player {
   private queue!: SpawnQueue;
   private obj = 0;
   private zones = new Map<number, number>();
+  /** What the previous level left (a level switch); null: the game booted on this level. */
+  private readonly carry: LevelCarry | null;
 
-  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, camera: GameCamera | null = null) {
+  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, camera: GameCamera | null = null, carry: LevelCarry | null = null) {
     this.nsf = nsf;
     this.nsd = nsd;
     this.exe = exe;
     this.camera = camera;
+    this.carry = carry;
     this.restart();
   }
 
@@ -48,7 +51,7 @@ export class Player {
    * without a camera his zone's and its neighbours' entities.
    */
   restart(): void {
-    const rt = new GoolRuntime(this.nsf, this.nsd, this.exe);
+    const rt = new GoolRuntime(this.nsf, this.nsd, this.exe, this.carry ?? undefined);
     const ram = rt.ram;
     this.rt = rt;
     this.queue = new SpawnQueue(rt);
@@ -99,6 +102,8 @@ export class Player {
       const record = header + 0x1dc + index * 0x18;
       const zoneEid = ram.r32(record) >>> 0;
       if (!this.camera.start(zoneEid, ram.r32(record + 4), progress)) this.camera.restart();
+      // main_loop after a reload (g_nextLevelId −2): level_restore_checkpoint (8002F6C8) of record 0
+      if (this.carry?.reload) rt.checkpointRestore(0x80060958 | 0);
       const p = ram.r32(G.player);
       if (p && ram.r32(p + 4) === 3) {
         this.obj = p;
@@ -131,6 +136,16 @@ export class Player {
       if (z && !near.includes(z)) near.push(z);
     }
     for (const z of near) for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
+  }
+
+  /**
+   * main_loop's level switch (80011A6C), at the start of a frame: when the level asks for another one, the level
+   * and what it carries there (the level's objects get event 0x2900 first); else null.
+   */
+  levelChange(): { level: number; carry: LevelCarry } | null {
+    const request = this.rt.levelRequest();
+    if (!request) return null;
+    return { level: request.level, carry: this.rt.leaveLevel(request.level, request.reload) };
   }
 
   private zone(eid: number): number {

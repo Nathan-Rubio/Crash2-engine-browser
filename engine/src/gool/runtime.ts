@@ -35,6 +35,7 @@ export const G = {
   entityRecords: 0x8006935c | 0, // g_entityRecords: u16 level << 9 | entity, 0-terminated, holes 1 (kept across levels)
   currentZone: 0x800608cc | 0, // g_currentZone
   nextLevelId: 0x8005f3f0 | 0, // g_nextLevelId
+  levelId: 0x8005f3ec | 0, // g_levelId
   spawnIndex: 0x8006cd7c | 0, // g_spawnIndex
   gameTimer: 0x80060944 | 0, // g_gameTimer: +1 per frame in frame_end (800164AC); 8005F180 is g_paused
   rand: 0x8005f29c | 0, // opcode 0x10's two seed words
@@ -87,6 +88,17 @@ export interface CheckpointCamera {
 }
 /** g_updateMask at a level start and after a restore (zdat_level_start 8001F9C4, level_restore_checkpoint). */
 const PLAY_MASK = 0x0c01ffff;
+/** The memory a level switch keeps: the program image, its globals and the C stack (0x80010000 to the heap). */
+const KEEP_START = EXE_BASE, KEEP_END = 0x80200000 | 0;
+
+/**
+ * What a level switch carries to the next level (main_loop 80011800, 80011A6C): the program's memory as the old
+ * level left it, and whether the switch reloads the last checkpoint's level (g_nextLevelId −2).
+ */
+export interface LevelCarry {
+  memory: Uint8Array;
+  reload: boolean;
+}
 const SP = {
   flags: 0x1f800048, // gool_op_event_result leaves the interpreter flags here
   timer: 0x1f800050,
@@ -157,13 +169,22 @@ export class GoolRuntime {
   private s0 = 0; private s1 = 0; private s2 = 0; private s3 = 0; private s4 = 0;
   private s5 = 0; private s6 = 0; private s7 = 0;
 
-  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array) {
+  /**
+   * A level opened: nsf_open (80014C68) and level_preload_common_gool (8002EE48). Without `carry` the game boots
+   * first (the program image, then main_loop's game_globals_init 8002EFE4); with it, the memory the previous level
+   * left (a level switch: the program's globals stay as they were, the level's own memory is new).
+   */
+  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, carry?: LevelCarry) {
     this.nsf = nsf;
     this.ram = new Ram(nsf, HEAP_START);
     const ram = this.ram;
-    // PS-X EXE: text/data size at 0x1C, loaded at 0x80010000 from file offset 0x800
-    const size = new DataView(exe.buffer, exe.byteOffset).getUint32(0x1c, true);
-    ram.load(EXE_BASE, exe.subarray(0x800, 0x800 + size));
+    if (carry) ram.load(KEEP_START, carry.memory);
+    else {
+      // PS-X EXE: text/data size at 0x1C, loaded at 0x80010000 from file offset 0x800
+      const size = new DataView(exe.buffer, exe.byteOffset).getUint32(0x1c, true);
+      ram.load(EXE_BASE, exe.subarray(0x800, 0x800 + size));
+      this.gameGlobalsInit();
+    }
     // the NSD level header (from +headerOffset to the end of the spawn records), as nsf_open keeps it
     const h = headerOffset(nsd);
     const header = ram.alloc(expectedSize(nsd) - h);
@@ -181,8 +202,10 @@ export class GoolRuntime {
     // FUN_8002F228(1) (the per-attempt state, below)
     ram.w32(G.updateMask, PLAY_MASK);
     ram.w32(G.updateMaskNext, PLAY_MASK);
-    // no level change pending: main_loop switches levels while g_nextLevelId ≠ −1 and writes −1 after a load (80011B2C)
+    // nsf_open: no level change pending (main_loop switches levels while g_nextLevelId ≠ −1), no player yet, and
+    // g_levelId (8005F3EC) the level opened
     ram.w32(G.nextLevelId, -1);
+    ram.w32(G.levelId, ram.r32(header + 8));
     this.attemptReset(true);
     // the zone render defaults FUN_80020A24 sets (draw kinds 3 for models and 4 for sprites, render mode 1; the
     // other zone setups, FUN_800214D0 and the like, are not ported)
@@ -533,6 +556,7 @@ export class GoolRuntime {
    *   looked up in the table at 8005B914: its position + 1 is the record; not in it, record 3.
    * - Elsewhere the index stays as set (scripts set it, g[131], before a level switch).
    * - An index past the last record is 0.
+   * - g_entityFlags (8006B1C4, 0x1000 bytes) cleared and the level's saved records marked (entity_flags_mark_level).
    * - With 8005F1F4 = 1 (cleared), the record takes checkpoint record 0's zone and path (80060958 +0x24 / +0x28) and
    *   the camera its progress (+0x2C).
    */
@@ -571,6 +595,10 @@ export class GoolRuntime {
     }
     if (ram.r32(header) <= index) index = 0;
     ram.w32(G.spawnIndex, index);
+    // g_entityFlags cleared, the level's saved entity records marked (entity_flags_mark_level 8001F858); then
+    // FUN_8001798C resets the camera's globals (H 0x120, its matrices), which the game camera here keeps itself
+    for (let i = 0; i < 0x1000; i += 4) ram.w32(G.entityFlags + i, 0);
+    this.markLevel(ram.r32(header + 8));
     let progress = 0;
     if (ram.r32(0x8005f1f4 | 0) === 1) {
       const record = header + 0x1dc + index * 0x18;
@@ -580,6 +608,85 @@ export class GoolRuntime {
       progress = ram.r32(0x80060984 | 0);
     }
     return { index, progress };
+  }
+
+  /**
+   * game_globals_init (8002EFE4), once when main_loop starts: the game's lasting globals, g_gameMode 0, then
+   * FUN_8002F0DC(1), a new game.
+   */
+  private gameGlobalsInit(): void {
+    const ram = this.ram;
+    ram.w32(0x8006cbc0 | 0, 99);
+    ram.w32(0x8006cbbc | 0, -1);
+    ram.w32(0x8006cbb8 | 0, 7);
+    ram.w32(0x8006cbf8 | 0, 0x100);
+    ram.w32(0x8006cbfc | 0, 0x100);
+    ram.w32(0x8006cbec | 0, 0x400);
+    ram.w32(0x8006ccec | 0, 1);
+    ram.w32(0x8006cdd0 | 0, 0x80);
+    ram.w32(0x8006cdd4 | 0, 0x80);
+    for (const a of [0x8006cbc4, 0x8006cbf0, 0x8006cbf4, 0x8006cc80, 0x8006cd24, 0x8006cd3c, 0x8006ccf0, 0x8006cde8,
+      0x8006cdcc, 0x8006cdd8, 0x8006cddc]) ram.w32(a | 0, 0);
+    ram.w32(0x8006cde0 | 0, 0xff);
+    ram.w32(0x8006cde4 | 0, 0xff);
+    ram.w32(0x8006cbb4 | 0, 0); // g_gameMode
+    this.newGame();
+  }
+
+  /** FUN_8002F0DC(1): a new game: the progress globals, the box records (80069718) and saved entity records cleared. */
+  newGame(): void {
+    const ram = this.ram;
+    for (const a of [0x8006cd7c, 0x8006cd20, 0x8006cb84, 0x8006cc00, 0x8006cd40, 0x8006cbd4, 0x8006cbd8, 0x8006cbdc,
+      0x8006cbe0, 0x8006cc28, 0x8006cc2c, 0x8006cda4, 0x8006cda8, 0x8006cdc8, 0x8006cc50, 0x8006cc54, 0x8006cc30,
+      0x8006cc34, 0x8006ccd8, 0x8006cb98, 0x8006cc6c, 0x8006cc70, 0x8006cc88, 0x8006cc8c, 0x8006cdb8, 0x8006cbcc]) ram.w32(a | 0, 0);
+    ram.w32(0x8006cc84 | 0, -1);
+    ram.w32(0x8006cbc0 | 0, 99);
+    ram.w32(0x8006ccd4 | 0, 99);
+    ram.w32(0x8006cdb4 | 0, -1);
+    ram.w32(0x8006cbd0 | 0, ram.r32(0x8006cbec | 0));
+    for (let i = 0; i < 0x200; i += 4) {
+      ram.w32((0x80069718 | 0) + i, 0);
+      ram.w32(G.entityRecords + i, 0);
+    }
+  }
+
+  /**
+   * main_loop's level switch (80011800), checked at the start of each frame: the level asked for, or null.
+   * - g_nextLevelId (8005F3F0) ≠ −1 asks for that level; −2 reloads the last checkpoint's level (record 0 +0x30,
+   *   80060988).
+   * - With none asked, outside the warp room (level 2), g_gameMode 0x200 / 0x300 / 0x400 prints "dead" and asks for
+   *   level 0x3B with g_spawnIndex 0.
+   */
+  levelRequest(): { level: number; reload: boolean } | null {
+    const ram = this.ram;
+    let next = ram.r32(G.nextLevelId);
+    if (next === -1) {
+      const mode = ram.r32(0x8006cbb4 | 0);
+      if (ram.r32(ram.r32(G.levelHeader) + 8) !== 2 && (mode === 0x200 || mode === 0x300 || mode === 0x400)) {
+        next = 0x3b;
+        ram.w32(G.nextLevelId, next);
+        ram.w32(G.spawnIndex, 0);
+      }
+    }
+    if (next === -1) return null;
+    const reload = next === -2;
+    return { level: reload ? ram.r32(CK.records + 0x30) : next, reload };
+  }
+
+  /**
+   * The level switch's steps before nsf_close (80011A6C): event 0x2900 to every object, 8005F1F4 = reload (so
+   * zdat_level_start takes the checkpoint's zone), 800675AC = 2, g_paused and 8005F3B8 0, and g[10] (8006CB98) =
+   * g_gameMode when the next level is 2, 0x3B or 0x3C. Returns the memory the next level keeps.
+   */
+  leaveLevel(level: number, reload: boolean): LevelCarry {
+    const ram = this.ram;
+    this.broadcast(0, 0x2900, 0, 0, 0);
+    ram.w32(0x8005f1f4 | 0, reload ? 1 : 0);
+    ram.w32(0x800675ac | 0, 2);
+    ram.w32(0x8005f180 | 0, 0);
+    ram.w32(0x8005f3b8 | 0, 0);
+    if (level === 2 || (level - 0x3b) >>> 0 < 2) ram.w32(0x8006cb98 | 0, ram.r32(0x8006cbb4 | 0));
+    return { memory: ram.bytes(KEEP_START, KEEP_END - KEEP_START).slice(), reload };
   }
 
   /** FUN_80019BBC(obj, event): removes an object and its children (sending event 0x1A00 first when asked). */
@@ -2677,22 +2784,7 @@ export class GoolRuntime {
       // level_restore_checkpoint 8002F6C8(record operand >> 8): Crash's death states, once the fade is black
       case 1: this.checkpointRestore(CK.records + (ram.r32(p) >>> 8) * CK.size); break;
       case 10: break; // FUN_80012E4C seeks the CD to a level file ahead of loading it: nothing to do here
-      case 11: {
-        // FUN_8002F0DC(1): a new game: the progress globals, the box records (80069718) and saved entity records cleared
-        for (const a of [0x8006cd7c, 0x8006cd20, 0x8006cb84, 0x8006cc00, 0x8006cd40, 0x8006cbd4, 0x8006cbd8, 0x8006cbdc,
-          0x8006cbe0, 0x8006cc28, 0x8006cc2c, 0x8006cda4, 0x8006cda8, 0x8006cdc8, 0x8006cc50, 0x8006cc54, 0x8006cc30,
-          0x8006cc34, 0x8006ccd8, 0x8006cb98, 0x8006cc6c, 0x8006cc70, 0x8006cc88, 0x8006cc8c, 0x8006cdb8, 0x8006cbcc]) ram.w32(a | 0, 0);
-        ram.w32(0x8006cc84 | 0, -1);
-        ram.w32(0x8006cbc0 | 0, 99);
-        ram.w32(0x8006ccd4 | 0, 99);
-        ram.w32(0x8006cdb4 | 0, -1);
-        ram.w32(0x8006cbd0 | 0, ram.r32(0x8006cbec | 0));
-        for (let i = 0; i < 0x200; i += 4) {
-          ram.w32((0x80069718 | 0) + i, 0);
-          ram.w32(G.entityRecords + i, 0);
-        }
-        break;
-      }
+      case 11: this.newGame(); break; // FUN_8002F0DC(1)
       case 20: {
         // the analog stick: with a pad that answers (80069920 = 0), its type; for the analog types 0x53 / 0x73 the
         // left stick (80069926 / 80069927) into p[0] / p[1]

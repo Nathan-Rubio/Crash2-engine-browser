@@ -71,9 +71,14 @@ Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates st
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
 Next: the other zone renderers (0x200, 0x100, 0x40,
 DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); level
-changes (g_nextLevelId: the warp room's memory card menu asks for level 2 again, and the view stays black).
+1C's start (Crash falls from the sky and dies until the lives run out: the intro, see "Level switches"); the warp
+room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
+again); level_preload_common_gool's four DispC objects (the HUD); main_loop's pause on Start.
 The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
 on record 0, outside the room, and fall through the floor again and again.
+Level switches ported (section "Level switches"; `runtime.ts` levelRequest / leaveLevel, `player.ts` levelChange,
+the page opens the level asked for; `test/levelchange.ts`): the title (3C) goes to the intro (1C) on Start, and on to
+3B when the lives run out.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -89,6 +94,9 @@ on record 0, outside the room, and fall through the floor again and again.
 | 80014B90 | nsd_find_entry_checked(eid) | same, returns -10 past the entry count |
 | 8001F9C4 | zdat_level_start | ZDAT handler slot 1: picks the spawn record, resolves its zone, starts the camera on its path |
 | 8002EE48 | level_preload_common_gool | right after nsf_open: GOOL map slots 0, 5, 0x1D, 0x22, 3, 4, 9 (not in levels 0x28, 0x29, 0x3B, 0x3C) |
+| 8002EFE4 | game_globals_init? | once as main_loop starts: the lasting globals (lives 0x400 at 8006CBEC, 8006CBC0 = 99, ...), g_gameMode 0, then FUN_8002F0DC(1) (not yet set in Ghidra) |
+| 8002F0DC | game_new? | (1): a new game: the progress globals, box records (80069718) and saved entity records cleared; GOOL command 11 (not yet set in Ghidra) |
+| 8001521C | nsf_close | handler slot 3 of every entry type, frees the pages and the NSD (not yet set in Ghidra) |
 | 80049254 | sprintf | |
 | 80011E24 | world_render_set_default_handlers | fills the render mode struct 80062A18 (+0x14..+0x20) with 80042420 / 800426A0 / 80042548 / 80042818 |
 | 80020A24 | world_render_mode_from_zone? | sets the other render modes from the zone's flags (camera property 0x185); 800214D0 is inside it (the 0x20 branch), not a function |
@@ -921,9 +929,44 @@ with none left, g[4] (g_updateMaskNext) = 0x20 and the routine at 0 with 2 (game
 property 0x277 is a checkpoint only when g[146] (deaths at the last checkpoint) ≥ 0x277 and g[145] = its 0x288, or its
 entity has flag 8; otherwise it becomes an ordinary box (subtype 10): the checkpoints that appear after repeated deaths.
 
-**Main loop:** the level switch runs while g_nextLevelId (8005F3F0) ≠ −1; after a load main_loop writes −1 there
-(80011B2C) and, when its s0 is set (not traced: a reload of the same level?), restores record 0. The runtime starts
-with −1.
+**Main loop:** the level switch runs while g_nextLevelId (8005F3F0) ≠ −1 (see "Level switches"); after a reload
+(−2) main_loop writes −1 there and restores record 0.
+
+### Level switches (2026-12-19)
+
+**main_loop (80011800)**, at the start of each frame (before camera_update), 80011A6C:
+- **When:** g_nextLevelId (8005F3F0) ≠ −1. Or, with none asked and outside the warp room (level 2), g_gameMode
+  0x200 / 0x300 / 0x400: it prints "dead" and asks for level 0x3B with g_spawnIndex 0 (seen: the lives run out in
+  level 1C, then level 3B, GamOC).
+- **Before closing:** gool_broadcast_event(0, 0x2900) to every object; −2 means a reload of the checkpoint's level
+  (record 0 +0x30, 80060988) and sets 8005F1F4 = 1 (zdat_level_start then takes record 0's zone, path and progress);
+  800675AC = 2; nsf_close (8001521C: handler slot 3 of every entry type, frees the pages); g_paused and 8005F3B8 0;
+  for levels 2, 0x3B and 0x3C, g[10] (8006CB98) = g_gameMode.
+- **Opening:** nsf_open (80014C68: g_nextLevelId −1, g_player 0, g_levelId (8005F3EC) the level, the NSD, the
+  pages, handler slots 0 and 1, zdat_level_start among them), level_preload_common_gool (8002EE48: four DispC objects
+  in list 8006CB20, subtypes 0, 1, 5, 0x16, kept at 8006CB8C / 88 / A8 / E4, not in levels 0x28, 0x29, 0x3B, 0x3C;
+  then FUN_8002F228(1)); after a reload g_nextLevelId −1 and level_restore_checkpoint (8002F6C8) of record 0.
+- **What lasts:** everything in the program's own memory (its globals, the GOOL globals 8006CB70.., the box records
+  80069718, the saved entity records, the checkpoint records); the level's memory (NSD, pages, objects) is new.
+- **game_globals_init (8002EFE4)** runs once, as main_loop starts (before the first level): 8006CBC0 = 99, CBBC = −1,
+  CBB8 = 7, CBF8 / CBFC = 0x100, CBEC = 0x400 (the starting lives), CCEC = 1, CDD0 / CDD4 = 0x80, CDE0 / CDE4 = 0xFF,
+  eleven others 0, g_gameMode 0, then FUN_8002F0DC(1) (a new game, as GOOL command 11).
+- **zdat_level_start** also clears g_entityFlags (8006B1C4, 0x1000 bytes) and marks the level's saved records
+  (entity_flags_mark_level 8001F858) before the camera starts (a fresh memory needed neither; a switch does).
+  FUN_8001798C (the camera's globals: H 0x120, matrices) is left to the game camera here.
+
+**Ported:** `GoolRuntime` takes what the last level left (`LevelCarry`: memory 0x80010000-0x801FFFFF and the reload
+flag) instead of the program image, or boots with game_globals_init; `levelRequest()` / `leaveLevel()` are main_loop's
+steps; `Player.levelChange()` asks each frame; the view stops and the page opens the level asked for (from the files
+given; it says so when the level is not among them) with the carried memory. Enter is Start on the developer page (the
+scripts read it; main_loop's own pause is not ported).
+
+**Checked** (`test/levelchange.ts`): level 02's menu (X) reloads 02 with the memory carried, twice; the title (3C),
+after its intro and Start, asks for 1C (the intro: Crash falls from Cortex's ship and dies over and over, as his
+start in 1C has no floor: not ported), whose lives run out after 4 deaths and which asks for 3B; every level opened
+again by a switch to itself has Crash back, without faults, and the lasting globals and box records come through
+unchanged. In the browser: the title → 1C → 3B, the page following each switch. Not checked: the real game's 1C (does
+Crash fall into the warp room, and how), level 3B's screen (sprites and text, not drawn: black), a reload (−2).
 
 **Not ported:** zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C, zone header +0x27C), the page release,
 the camera_set_path branch that spawns the player when no list did, game over (the routine at WillC 0 with 2).

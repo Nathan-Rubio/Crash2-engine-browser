@@ -3,6 +3,7 @@ import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.
 import { LEVEL_NAMES } from "./levels.ts";
 import { GameCamera, readZones } from "./gamecamera.ts";
 import { Player } from "./player.ts";
+import type { LevelCarry } from "./gool/runtime.ts";
 import { Trig } from "./trig.ts";
 import { CardDriver } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
@@ -154,13 +155,20 @@ function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
  * (header +0xC = 1) are drawn around the camera; every other world at its origin. The camera starts at the first
  * spawn record (NSD), where entity_spawn puts Crash.
  */
-function showWorld(nsf: Nsf, nsd: Uint8Array): string {
+function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string {
   if (!view) {
     view = new WorldView($<HTMLCanvasElement>("view"));
     view.objectsShown = $<HTMLInputElement>("objects").checked;
     view.onModeChange = () => {
       cameraChoice = view!.cameraMode;
       setCamera(cameraChoice);
+    };
+    // main_loop's level switch: open the level the game asks for, carrying the game's memory over
+    view.onLevelChange = (id, carry) => {
+      const next = found.find((f) => f.level.id === id);
+      const from = shown ? `from level ${hex(shown.id)}` : "";
+      if (next) pickLevel(next.level, `Opened by the game ${from}`, carry);
+      else status.textContent = `The game asks for level ${hex(id)} (${from}), which is not among the files given.`;
     };
     // for checks from the browser console during development
     if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view });
@@ -188,7 +196,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
   }
   let player: Player | null = null;
   if (camera && program) {
-    player = new Player(nsf, nsd, program, camera);
+    player = new Player(nsf, nsd, program, camera, carry);
     if (!player.alive) player = null;
   }
   view.load({ worlds, pages, start, camera, player, layers });
@@ -202,13 +210,14 @@ function showWorld(nsf: Nsf, nsd: Uint8Array): string {
 }
 
 /** Marks the level's button and shows it; `note` goes after the status line once it is loaded. */
-function pickLevel(level: LevelFiles, note = ""): void {
+function pickLevel(level: LevelFiles, note = "", carry: LevelCarry | null = null): void {
   levelList.querySelector("[aria-current]")?.removeAttribute("aria-current");
   found.find((f) => f.level === level)?.button.setAttribute("aria-current", "true");
-  void showLevel(level, note);
+  void showLevel(level, note, carry);
 }
 
-async function showLevel(level: LevelFiles, note = ""): Promise<void> {
+/** Shows a level; `carry`: what the previous level left, when the game itself switched to this one. */
+async function showLevel(level: LevelFiles, note = "", carry: LevelCarry | null = null): Promise<void> {
   const mine = ++request;
   shown = level;
   const title = `${hex(level.id)} ${LEVEL_NAMES[level.id] ?? "(no name)"}`;
@@ -256,7 +265,7 @@ async function showLevel(level: LevelFiles, note = ""): Promise<void> {
     }
 
     setScripts(nsf, nsd);
-    const world = showWorld(nsf, nsd);
+    const world = showWorld(nsf, nsd, carry);
     const chunks = [...nsf.chunkTypes.values()].reduce((a, b) => a + b, 0);
     status.textContent =
       `${title}: ${chunks} chunks, ${nsf.entries.size + nsf.textures.size} entries read, ${entryCount(nsd)} listed in the NSD, ${ms.toFixed(0)} ms; ${world}` +
@@ -378,7 +387,7 @@ $("reset").addEventListener("click", () => view?.toStart());
 /** The camera picked in the menu (or with C); levels without the game camera show the free one. */
 let cameraChoice: CameraMode = "game";
 const HELP_CRASH: Record<CameraMode, string> = {
-  game: "Click the view, then arrows or WASD to move Crash, Space to jump, J to spin; C changes camera",
+  game: "Click the view, then arrows or WASD to move Crash, Space to jump, J to spin, Enter for Start; C changes camera",
   orbit: "Click the view, then arrows or WASD to move Crash, Space to jump, drag to turn; C changes camera",
   free: "Click the view, then WASD to fly, Q/E down/up, Shift faster, drag to look, wheel for speed (Crash waits); C changes camera",
 };

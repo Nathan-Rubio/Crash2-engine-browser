@@ -13,6 +13,7 @@ import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player } from "./player.ts";
+import type { LevelCarry } from "./gool/runtime.ts";
 import { objectMesh, type ObjectDraw } from "./objmesh.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
@@ -338,6 +339,13 @@ export class WorldView {
   cameraMode: CameraMode = "free";
   /** Called when C changes the camera. */
   onModeChange: (() => void) | null = null;
+  /**
+   * main_loop's level switch: the level asks for another one, with what it carries there. Until the page loads it
+   * (or when it cannot), the view stops running the level.
+   */
+  onLevelChange: ((level: number, carry: LevelCarry) => void) | null = null;
+  /** The level asked for, while the page has not loaded it yet. */
+  levelAsked: number | null = null;
   /** The stand-in for Crash: x.8, as the game keeps positions. */
   readonly target = [0, 0, 0];
   private camera: GameCamera | null = null;
@@ -386,6 +394,7 @@ export class WorldView {
   }
 
   load(level: WorldLevel): void {
+    this.levelAsked = null;
     const gl = this.gl;
     for (const w of this.worlds.values()) this.release(w);
     this.worlds.clear();
@@ -408,6 +417,7 @@ export class WorldView {
 
   /** Back to the level's start, looking along -z, a little down; the stand-in and the game camera too. */
   toStart(): void {
+    this.levelAsked = null;
     const [x, y, z] = this.start;
     this.position.splice(0, 3, x, y + 900, z + 2400);
     this.yaw = 0;
@@ -537,11 +547,12 @@ export class WorldView {
       return;
     }
     if (this.player) {
-      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin)
+      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin), Enter for Start
+      // (the scripts' Start: the title, the menus; main_loop's own pause on Start is not ported)
       const any = (...codes: string[]) => codes.some((c) => this.keys.has(c));
       this.held = (any("ArrowUp", "KeyW") ? PAD.up : 0) | (any("ArrowDown", "KeyS") ? PAD.down : 0) |
         (any("ArrowLeft", "KeyA") ? PAD.left : 0) | (any("ArrowRight", "KeyD") ? PAD.right : 0) |
-        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0);
+        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0) | (any("Enter") ? PAD.start : 0);
       return;
     }
     // the stand-in walks on the ground plane relative to where the view looks
@@ -556,7 +567,14 @@ export class WorldView {
   private follow(frames: number): void {
     const cam = this.camera;
     if (!cam || this.cameraMode === "free") return;
-    for (let i = 0; i < frames; i++) {
+    for (let i = 0; i < frames && this.levelAsked === null; i++) {
+      // main_loop's level switch first (80011A6C): the page loads the level asked for, with what this one carries
+      const change = this.player?.levelChange();
+      if (change) {
+        this.levelAsked = change.level;
+        this.onLevelChange?.(change.level, change.carry);
+        break;
+      }
       // main_loop's order: camera_update on Crash's last position (while g_updateMask has 2: Crash's deaths clear
       // it, so the camera stays put), then gool_update_all (Crash moves)
       const runs = !this.player || this.player.cameraFollows;
