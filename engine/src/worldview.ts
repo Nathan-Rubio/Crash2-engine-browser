@@ -749,9 +749,11 @@ export class WorldView {
     gl.uniform1iv(u.uLodShift, LOD_SHIFTS);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    // the game camera draws the current zone's worlds (sky first, as the zones list them); the others every world
+    // the game camera draws the current zone's worlds (sky first, as the zones list them), and none while g_updateMask
+    // lacks bit 1 (main_loop 80011B70); the others every world
     const zone = game ? this.camera!.zone : null;
-    const shown = zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
+    const shown = game && this.player && !this.player.drawsWorld ? []
+      : zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
     this.setRenderer();
     const skies = shown.filter((w) => w.sky);
     // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
@@ -767,7 +769,9 @@ export class WorldView {
     this.drawObjects(matrix, draws, true);
     for (const world of shown) if (!world.sky) this.draw(world, matrix);
     const crash = this.drawObjects(matrix, draws, false);
-    if (this.camera && this.cameraMode !== "free" && this.marker && !crash) {
+    // the stand-in marks where Crash is when nothing else does: no scripts running, or objects switched off (when the
+    // scripts run and draw nothing for him, as in the title level, the game shows nothing either)
+    if (this.camera && this.cameraMode !== "free" && this.marker && !crash && (!this.player || !this.objectsShown)) {
       gl.uniform1i(u.uTextured, 0);
       gl.uniform1i(u.uRenderer, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));

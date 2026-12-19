@@ -243,7 +243,7 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
    - `nsf_update_paging(-1)` (80012BC4) [800134C8].
    - `camera_update` (80026CA0) [8002B2BC] unless paused.
    - `camera_setup_matrices` (80017BC4) [80017A14].
-   - World: if `g_updateMask & 1` and the zone has worlds: `gte_set_rot_matrix` (8004EF28), copies each world's
+   - World: if `g_updateMask & 1` (80011B70) and the zone has worlds: `gte_set_rot_matrix` (8004EF28), copies each world's
      8-word record of the current zone into the scratchpad at 1F800280, `world_wave_phases_update?` (8002FB84),
      `world_render(g_worldDrawList, nextFrame, &80062A18, g_gameTimer)` (80041E5C); else `ot_clear` (8003BC5C).
      `world_render` draws from the sorted polygon list (`g_worldDrawList`, 8005F390): u16 ids, bits 13-15 world
@@ -1063,6 +1063,15 @@ each padded to 4 bytes.
   world, bits 11-12 kind, bits 0-10 polygon. Render mode struct: +0x10 setup, +0x14 triangle, +0x18 quad, +0x1C
   triangle emit, +0x20 quad emit (defaults from world_render_set_default_handlers 80011E24; other modes from
   80020A24 by zone flags). Ordering-table slot = 1904 − (sum of depths >> 5).
+
+**The world draw gate (2026-12-18).** main_loop draws no world while `g_updateMask` (8006CB94) lacks bit 0 (80011B70:
+then only `ot_clear` 8003BC5C). Scripts clear it through g[4] (`g_updateMaskNext`, copied by frame_end): the title
+level's TitOC state 0 (`g[4] &= 0xFF7FFFFE`; the mask stays 2C01FFFE through the intro) and the display script DispC
+before a full-screen screen (`& 0xF7FBDFFE`). Level 3C's world is a placeholder (WGEO 0__YW: one untextured grey
+triangle and one quad, colour B9B9B9; its two SLST lists 010YS / 011YS name triangle 0 and quad 0: an id's bits 11-12
+zero is a triangle, else a quad, world_render 80041FD0), so the game never shows it. The engine's game camera follows
+the gate (`player.ts` drawsWorld); the orbit and free cameras still draw every world. Its stand-in marker for Crash
+now only shows with no scripts running or objects switched off, so an object the scripts leave undrawn shows nothing.
 
 What the engine does (and does not do yet):
 - All worlds of the level at once, depth-buffered (CLAUDE.md), not the game's per-zone draw lists; skies first around

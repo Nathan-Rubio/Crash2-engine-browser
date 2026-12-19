@@ -158,6 +158,14 @@ export class Player {
     rt.frame();
   }
 
+  /**
+   * Whether main_loop draws the world this frame (80011B70: g_updateMask & 1, else only ot_clear 8003BC5C). The title
+   * level's script (TitOC state 0) clears the bit, so its two placeholder polygons are never seen.
+   */
+  get drawsWorld(): boolean {
+    return (this.rt.ram.r32(G.updateMask) & 1) !== 0;
+  }
+
   /** Whether camera_update runs this frame (main_loop: with a player and g_updateMask & 2; Crash's deaths clear it). */
   get cameraFollows(): boolean {
     return !this.obj || (this.rt.ram.r32(G.updateMask) & 2) !== 0;
