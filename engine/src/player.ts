@@ -248,6 +248,20 @@ export class Player {
     return [r.r32(0x8006cd90) >>> 0, r.r32(0x8006cd94) | 0, r.r32(0x8006cdc4) | 0];
   }
 
+  /**
+   * The picture frame_end copied under this frame (FUN_8002706C, g_updateMask 0x40000: the title's warning screen):
+   * VRAM from x 0, y 264, `width` halfwords by 240 rows; null when there was none.
+   */
+  get screenPicture(): { vram: Uint16Array; width: number; version: number } | null {
+    const s = this.rt.streams;
+    return this.rt.screenCopy ? { vram: s.vram, width: s.screenWidth, version: s.vramVersion } : null;
+  }
+
+  /** The texture pages the picture streams wrote since the last call (opcode 0x4D). */
+  changedPages(): number[] {
+    return this.rt.streams.takeChangedPages();
+  }
+
   /** The fade frame_end drew (FUN_80016B08): 0 none, else the level (0-255) subtracted, or added when `adds`. */
   get fade(): { shade: number; adds: boolean } {
     return { shade: this.rt.fadeShade, adds: this.rt.fadeAdds };

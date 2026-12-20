@@ -18,6 +18,7 @@ import { GameSound, SND } from "../audio/gamesound.ts";
 import type { AudioMessage } from "../audio/host.ts";
 import { CardPort } from "../memcard.ts";
 import { CardManager } from "./cardmanager.ts";
+import { StreamPool } from "./streams.ts";
 
 // ---- addresses in SCUS_941.54 ----
 const EXE_BASE = 0x80010000 | 0;
@@ -172,6 +173,8 @@ export class GoolRuntime {
   readonly sound: GameSound;
   /** The memory card manager (gool/cardmanager.ts): the game makes it in the warp room (level 2) only. */
   readonly card: CardManager;
+  /** The picture streams (VIDO entries, opcodes 0x4A-0x4D): levels 02 and 3C. */
+  readonly streams: StreamPool;
   readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -216,6 +219,9 @@ export class GoolRuntime {
     // page, slot 1 is empty
     this.card = new CardManager(ram, nsf, cardPort ?? new CardPort(null));
     if (ram.r32(header + 8) === 2) this.card.create();
+    // the VIDO entry type's handler slot 0 (8005B42C: FUN_80027A38): the stream pool, in levels 2 and 0x3C
+    this.streams = new StreamPool(ram, nsf, (word) => this.resolve(word));
+    this.streams.create(ram.r32(header + 8));
     // the ADIO and MIDI entry types' handler slot 0 (sound_system_init 800324A8, music_init 80033D10)
     this.sound = new GameSound(this, ram.r32(header + 8), audio);
     // zdat_level_start (8001F9C4): g_updateMask and g_updateMaskNext 0x0C01FFFF; then level_preload_common_gool's
@@ -734,6 +740,8 @@ export class GoolRuntime {
     if (level === 2 || (level - 0x3b) >>> 0 < 2) ram.w32(0x8006cb98 | 0, ram.r32(0x8006cbb4 | 0));
     // nsf_close's FUN_800162FC: the warp room's card manager goes (FUN_800363D0), keeping the new-card flag
     if (ram.r32(G.levelId) === 2) this.card.free();
+    // and the VIDO type's slot 4 (FUN_80027B9C): the streams go (the engine puts back the texture pages they drew in)
+    this.streams.free();
     return { memory: ram.bytes(KEEP_START, KEEP_END - KEEP_START).slice(), reload };
   }
 
@@ -1370,8 +1378,16 @@ export class GoolRuntime {
     // the memory card manager's step (FUN_800345C8) while g_updateMask has 0x200000 (CardC sets it); the game also
     // adds 0x22 to g_vsyncTicks then, which nothing here reads
     if (mask & 0x200000) this.card.update();
+    // 800675AC counts the frames left before frame_end draws again after a level switch (2); once at 0, with
+    // g_updateMask 0x40000 FUN_8002706C copies the full-screen stream's picture (VRAM x 0, y 264, its width x 240)
+    // into the frame being drawn, under everything DrawOTag then draws (8004C644)
+    let wait = ram.r32(0x800675ac | 0);
+    if (wait > 0) ram.w32(0x800675ac | 0, --wait);
+    this.screenCopy = wait === 0 && (mask & 0x40000) !== 0 && this.streams.screen !== 0;
     ram.w32(G.updateMask, ram.r32(G.updateMaskNext));
   }
+  /** Whether frame_end copied the full-screen picture into this frame (FUN_8002706C). */
+  screenCopy = false;
   /** A script fault stops that object (the player stops updating; others are removed) and is recorded. */
   private guard(obj: number, f: () => number): number {
     const stack = this.cstack;
@@ -1880,21 +1896,27 @@ export class GoolRuntime {
           }
           break;
         }
-        // the stream opcodes (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08): operands and stack
-        // effects; the stream calls themselves (FUN_80027664 / 800278F8 / 800270C4 / 80027600) are not ported
-        case 0x4a: callA(() => { this.refC(obj, w); this.count("op 4A stream open (FUN_80027664)"); this.push(obj, 0); }); break;
-        case 0x4b: callA(() => { this.refC(obj, w); this.count("op 4B stream close (FUN_800278F8)"); }); break;
+        // the stream opcodes (gool_op_stream_* 80039A14 / 80039AA4 / 80039B14 / 80039C08; `streams.ts`)
+        // 0x4A: opens a stream on the entry reference at operand C and pushes it (FUN_80027664)
+        case 0x4a: callA(() => { const ref = this.refC(obj, w); this.push(obj, this.streams.open(ref)); }); break;
+        // 0x4B: closes the stream in operand C (FUN_800278F8)
+        case 0x4b: callA(() => { this.streams.close(ram.r32(this.refC(obj, w))); }); break;
+        // 0x4C: seeks the stream in operand C to the frame in operand A (FUN_800270C4); what changed in obj+0xD4
         case 0x4c: callA(() => {
-          this.refC(obj, w >>> 12);
-          this.refC(obj, w);
-          this.count("op 4C stream seek (FUN_800270C4)");
-          ram.w32(obj + 0xd4, 0);
+          const target = this.refC(obj, w >>> 12);
+          const stream = this.refC(obj, w);
+          ram.w32(obj + 0xd4, this.streams.seek(ram.r32(stream), ram.r32(target)));
         }); break;
+        // 0x4D: pops the stream and an animation offset (the sprite record = the entry's animation items + offset
+        // >> 8 words) and draws into the record's frame in operand C what operand A's flags say (FUN_80027600)
         case 0x4d: callA(() => {
-          this.refC(obj, w >>> 12);
-          this.refC(obj, w);
-          ram.w32(obj + 0xbc, ram.r32(obj + 0xbc) - 8);
-          this.count("op 4D stream draw (FUN_80027600)");
+          const flags = this.refC(obj, w >>> 12);
+          const frame = this.refC(obj, w);
+          const sp = ram.r32(obj + 0xbc);
+          const offset = ram.r32(sp - 4) >>> 0, stream = ram.r32(sp - 8);
+          ram.w32(obj + 0xbc, sp - 8);
+          const rec = ram.r32(ram.r32(obj + 0xc) + 0x24) + (offset >>> 8) * 4;
+          this.streams.draw(stream, rec, ram.r32(frame), ram.r32(flags));
         }); break;
         case 0x4e: { const a = A(), b = B(); this.s6 -= 4; ram.w32(b + (a >>> 8) * 4, ram.r32(this.s6)); break; }
         default:

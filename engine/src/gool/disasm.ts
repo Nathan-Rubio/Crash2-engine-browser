@@ -178,8 +178,12 @@ export function instruction(w: number, pc: number, ctx: Context): Instruction {
     case 0x47: return done(`${mn("callind")} [${b()}] argc=${a()}`); // 8003AB64: skips when the pointer is null
     case 0x48: return done(`${mn("op48")} ${b()}, &${a()}`, [], true); // gool_op_queue_request? 80038E14: FUN_80025FDC(B, &A)
     case 0x49: return done("native");
-    case 0x4a: case 0x4b: case 0x4c: case 0x4d: // 80039A14 / 80039AA4 / 80039B14 / 80039C08
-      return done(`${mn(["stream_open?", "stream_close?", "stream_seek?", "stream_draw?"][op - 0x4a])} ${a()}, ${b()}`, [], true);
+    // the picture streams (src/gool/streams.ts): 80039A14 / 80039AA4 / 80039B14 / 80039C08
+    case 0x4a: return done(`${mn("stream_open")} push <- &${b()}`); // FUN_80027664 on the entry reference at C
+    case 0x4b: return done(`${mn("stream_close")} ${b()}`); // FUN_800278F8
+    case 0x4c: return done(`${mn("stream_seek")} ${b()} to ${a()}`); // FUN_800270C4; what changed in obj+0xD4
+    // FUN_80027600: pops the stream and an animation offset (the sprite record), draws into frame C with flags A
+    case 0x4d: return done(`${mn("stream_draw")} frame=${b()} flags=${a()}`);
   }
   return done(`.word 0x${hex(w, 8)}`, [], true);
 }

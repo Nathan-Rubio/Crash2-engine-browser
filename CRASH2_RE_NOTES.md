@@ -59,7 +59,8 @@ The GOOL operations finished (section "GOOL operations finished"; `engine/src/go
 commands 3-5, 7, 10, 11, 20, 21, the world probes of opcode 0x43, opcode 0x48's camera messages and box stacking in
 entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6: since ported,
 section "Sound"), the stream ops
-0x4A-0x4D (levels 02 and 3C only), misc 15 (FUN_8003670C: since ported, section "Memory card").
+0x4A-0x4D (levels 02 and 3C only: since ported, section "Picture streams"), misc 15 (FUN_8003670C: since ported,
+section "Memory card").
 Deaths and checkpoints ported (section "Deaths and checkpoints"; `engine/src/gool/runtime.ts`, `gamecamera.ts`,
 `player.ts`, `worldview.ts`, checked on every level by `engine/test/death.ts`): the level start and checkpoint crates
 save record 0, Crash's deaths fade the screen out, restore the record (he is back at the crate or the start, the camera
@@ -71,8 +72,10 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the stream opcodes 0x4A-0x4D (the
-warp room's slot pictures, the VIDO entries).
+Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); what shows the warp room's portal rings (CHeOC
+subtype 7, hidden while their v64 is 0).
+The picture streams ported (2026-12-20; section "Picture streams"; `engine/src/gool/streams.ts`, `test/streams.ts`):
+the warp room's save slots show their level pictures, and its portal ring animation runs.
 The memory card ported (2026-12-20; section "Memory card"; `engine/src/gool/cardmanager.ts`, `memcard.ts` CardPort):
 the warp room's menu checks the card, formats it, lists, saves and loads games. Crash 2's pages keep their card in
 the browser under "crash2-engine.memcard", apart from Crash 1's "nsf-engine.memcard".
@@ -494,7 +497,7 @@ Instruction fields checked in the handlers (beyond the opcode table above):
   link bits 21-23 for vector sub-ops 3 and 6); as Crash 1, plus vector sub-op 3 (model vertex through 8001E8E4).
 - 0x42 sound control (80038D08): voice var bits 12-17 (0 none), kind bits 20-23 (0xF all), new flag bits 18 and 19.
 
-Still shown raw (details for later): 0x2E, 0x40 entry commands, 0x42 kinds, 0x48, 0x4A-0x4D, misc sub-ops 14/15
+Still shown raw (details for later): 0x2E, 0x40 entry commands, 0x42 kinds, 0x48, misc sub-ops 14/15
 and the unnamed game commands, vector sub-op 7, collision sub-op 6.
 
 Entity properties read by GOOL (from the listings): 0x32 (into var 54, 219 reads), 0x277, 0x288, 0x298, 0x2A0,
@@ -545,8 +548,8 @@ return handler runs, as at 8003AADC.
 **Not ported yet (kept to their stack effects; the test counts each call):** the analog stick and demo playback in pad_update 800158E0,
 sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0: since ported, section
 "Sound"), the stream ops 0x4A-0x4D
-(gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
-warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C: since ported, section "Memory card"), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
+(gool_op_stream_* 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
+warp room (02) and title (3C) scripts use them: since ported, section "Picture streams"), misc 15 (FUN_8003670C: since ported, section "Memory card"), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
 disc). See "GOOL operations finished" and "Deaths and checkpoints" for the rest.
 
 **Assumptions to check against the real game:**
@@ -1713,7 +1716,7 @@ the rotation in camera axes and the translation turned by the view, screen ones 
 `test/objects.ts` (63,497 sprite and text draws over every level, all with their TPAG in the level), and in the browser
 the title (3C: the Sony, Universal and Naughty Dog screens, NEW GAME / LOAD GAME), the warp room's memory card menu
 (02: LOAD GAME, the four slots, CANCEL, the boxes; its "ICON 1-4" boxes are the TPAG's own placeholders, which the
-game would overwrite with each save's icon from the card), the intro's ONE YEAR LATER (1C) and the wumpa fruit (1A).
+game overwrites with each slot's level picture: section "Picture streams"), the intro's ONE YEAR LATER (1C) and the wumpa fruit (1A).
 Not compared with the real game; the faint lighter rectangle around the Universal logo sprite (3C) is not explained.
 
 ## Sound (2026-12-19; Ghidra headless; `engine/src/audio/gamesound.ts`, run on every level by `engine/test/sound.ts`)
@@ -1830,8 +1833,7 @@ format), 1 → state 9 (busy, waits), else state 14 (the four slots and CANCEL).
 GAME / DELETE GAME / EXIT, only SAVE and EXIT for an empty slot); SAVE → 12 → 15, the name screen: the typed name is
 kept four characters to a word in v77-v81 and drawn with %s; DONE (v66 = 7) → state 10, which saves. LOAD reopens
 level 02 with the slot's progress. The slot boxes' "ICON 1-4" are placeholders: CardC opens a stream per slot (opcode
-0x4A) and draws it (0x4D → FUN_80027600 → FUN_800176DC mode 1, a VRAM upload) from the level's VIDO entries; the
-stream opcodes are not ported, so the placeholders show.
+0x4A) and draws the slot's level picture over them (0x4D; section "Picture streams").
 
 Engine: `CardManager` keeps the struct in the runtime's RAM and runs the same states; `CardPort` stands for the card
 slot (results 2 frames after a request with a card in it, TIMEOUT after 8 without, NEWCARD after a swap). The text
@@ -1840,6 +1842,82 @@ draw's %s now reads the string its argument points at (`sprites.ts`), which the 
 then the empty slot list), a blank card (the slot list, the name screen, a save "TEST", read back after a page reload
 and loaded: level 02 reopens with no switch loop). Not checked: DELETE GAME, a full card, a damaged save, a card
 pulled out mid-save, the real game in DuckStation, and the save file read by another emulator.
+
+## Picture streams (2026-12-20; Ghidra headless; `engine/src/gool/streams.ts`, every VIDO entry by `engine/test/streams.ts`)
+
+GOOL opcodes 0x4A-0x4D work on "streams": banks of small pictures in VIDO entries (type 21). There is no video: a
+script seeks a stream to a frame and uploads that frame into VRAM.
+
+**The pool.** The VIDO type's handler record (8005B42C) makes it at level open (slot 0, FUN_80027A38) and frees it at
+close (slot 4, FUN_80027B9C). Only levels 2 and 0x3C (g_levelId 8005F3EC) get one: 5 stream records of 0x54 bytes
+(80069338, count 80069334) and one block of 5 × 0x1600 + 0x4210 bytes (raw pointer 8006933C), 16-aligned: +0 the
+LZSS window (80069350, 4 KB), +0x1000 / +0x2000 two unpack buffers (80069348 / 8006934C), +0x2200 a colour work
+buffer (80069354), the rest for the streams' own buffers (next 80069344, free 80069340). 80069358 is the stream
+decoded into VRAM for the full screen.
+
+**The entry.** Item 0 is the header: byte 0 flags (1: full screen), u16 width, then 3 bits depth (byte 3 >> 5, × 4:
+4 / 8 / 16 / 24) and 13 bits height, all big-endian. Then items with top bits 1, a palette (method in bits 0-2,
+packed from +4), and top bits 2, a frame. Frame kind (bits 3-5) 0: the whole frame packed from +1 (method 0: the
+frame is unchanged); kind 1: a change. In a change the new pixels are packed from +4 (method in byte 0) and a bit
+mask at the offset in bytes 2-3 (method in byte 1 bits 0-2; byte 1 bit 3: the mask is stored column by column). Each
+mask byte covers 8 pixels in a row, high bit first; a set bit takes the next new pixel (FUN_80027500).
+
+**Unpack methods** (FUN_80027420): 1 raw (u16 length, the bytes); 2 run-length (FUN_80027C00: a signed count c,
+c < 0 copy −c bytes, −128 with a u16 count; c > 0 repeat the next byte c + 1 times; 0 a u16 count, 0 ends); 3 LZSS
+(FUN_80027CD0: u32 length of the flag bytes, the flags, then the data; flag bit 1 a literal, 0 a two-byte reference,
+(high nibble) + 2 bytes from 12-bit window offset, 0 ends; the window is written from position 1 and kept between
+calls).
+
+**Opening.** FUN_80027664 (0x4A) finds the header and counts the frames. FUN_800277A8 takes a free record and room
+for one frame: row bytes w × 2 (depth 16), w × 3 (24), w / 2 with a 0x20-byte palette (4), else w with a 0x200-byte
+palette. The record: +0 frame decoded << 8 (−1 << 8 none), +4 frame count << 8, +8 used, +0xC closed, +0x10 size,
++0x14 next item, +0x18 w, +0x1C h, +0x20 depth, +0x24 full screen, +0x28 row, +0x2C frame bytes, +0x30 palette
+bytes, +0x34 pixels, +0x38 palette, +0x3C..+0x48 the shared buffers, +0x4C the entry reference, +0x50 the entry.
+A full-screen stream becomes 80069358, and FUN_80026EF4 decodes every frame at once into VRAM at (0, 256 + frame ×
+h), colours through the frame's palette. It also holds VRAM slots 8, 9, 12, 13 (FUN_80013A54).
+
+**Seek, close, draw.**
+- FUN_800270C4 (0x4C): clamps the target to the frames, rewinds (FUN_8002719C) when it lies behind, and decodes
+  forward (FUN_800271D8, item by item, FUN_800272A4 per item). It returns 0x100 (new pixels) | 0x200 (new palette),
+  kept in obj+0xD4.
+- FUN_800278F8 (0x4B): closes; FUN_80027980 frees closed records from the end of the pool, like a stack.
+- FUN_80027600 (0x4D): pops the stream and an animation offset; the sprite record is the GOOL entry's animation items
+  (entry +0x24) + offset >> 8 words. With flags 0x200 it uploads the palette and with 0x100 the pixels
+  (FUN_800176DC mode 1, LoadImage), to the rectangles FUN_80017380 gives for the record's frame: the texels at the
+  texture page's x + lowest u, lowest v; the palette at the CLUT word's x, y, 16 or 256 wide.
+
+**frame_end**, with g_updateMask 0x40000 and once 800675AC (2 after a level switch) has counted down to 0, copies
+VRAM (0, 264), the full-screen stream's width × 240, into the frame being drawn before DrawOTag (FUN_8002706C,
+MoveImage). The picture then sits under everything else.
+
+**On the disc:**
+- **02:** ic12D / ic22D, 17 level pictures each (64 × 64, 8-bit, a palette per frame, RLE). CardC shows the slot's
+  level (slot +8; ic22D from 17 on) in each save slot box: record 0's frames 0-3 in Car1T, over the "ICON 1-4"
+  placeholders. wdr0D is a 33-frame warp ring (LZSS changes): CHeOC state 16 opens it in g[126] and its subtype-10
+  children seek it each frame and draw it into record 0xF6 (Car1T rows 64-127). The rings that show it (CHeOC
+  subtype 7, five depths, anim +0x3D8) stay hidden while their v64, copied from their parent, is 0. In the browser
+  none was shown on the paths tried (the save pad, the Snow Go door); what turns them on is not traced.
+- **3C:** bwrnD, 512 × 8 × 32 frames, full screen: an anti-piracy warning. TitOC state 5 opens it and shows it for
+  150 frames (X / Start after 60). Only subtype 24 starts in state 5, and no script spawns subtype 24, so the NTSC-U
+  title never shows it.
+- **15, 24:** DirnD, 19 frames of 16 × 16 raw; no script opens it (the zone renderer DirnD, 80045C18, not ported).
+
+**Engine.** `StreamPool` keeps the pool, the records and the buffers in the runtime's RAM and decodes as the game
+does. The engine has no VRAM: a draw writes into the bytes of the texture page the sprite record names, at the
+frame's place within the page, and the 3D view uploads that page again. The page bytes are put back when the level
+closes. The full-screen picture goes into a 1024 × 512 VRAM copy, which the view draws under the frame while
+frame_end would copy it.
+
+**Checked:**
+- `test/streams.ts`: every frame of the 6 VIDO entries decodes, seeks back and past the end work, and closing frees
+  the pool. Level 02's scripts write Car1T every frame.
+- The decoded banks, written out as pictures: clean level pictures, the warp ring, the warning screen.
+- In the browser: the save slot boxes show the level pictures (the saved slot's level, ic12D frame 0 for the empty
+  ones), on the slot list and on the LOAD/SAVE screen.
+- The full-screen copy, forced once by spawning TitOC subtype 24 by hand (a check of the drawing, not game
+  behaviour): the warning under the title's own text.
+
+**Not checked:** the real game (DuckStation); the portal rings in view.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 

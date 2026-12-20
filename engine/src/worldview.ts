@@ -828,6 +828,19 @@ export class WorldView {
     }
     gl.scissor(x0, y0, w, h);
     gl.clear(gl.DEPTH_BUFFER_BIT);
+    // the picture streams' draws into the texture pages (opcode 0x4D: the warp room's save slot pictures)
+    if (this.player && this.pages) {
+      for (const eid of this.player.changedPages()) {
+        const layer = this.layers.get(eid);
+        const page = this.player.runtime.nsf.textures.get(eid);
+        if (layer === undefined || !page) continue;
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pages);
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, 512, 128, 1, gl.RED_INTEGER, gl.UNSIGNED_BYTE, page.subarray(0, 0x10000));
+      }
+    }
+    // frame_end's copy of the full-screen picture (FUN_8002706C) goes under everything the frame then draws
+    const picture = game ? this.player?.screenPicture : null;
+    if (picture) this.drawScreenPicture(picture);
     if (!this.worlds.size) return;
     gl.useProgram(this.program);
     const u = this.uniforms;
@@ -917,6 +930,70 @@ export class WorldView {
     else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
   }
   private waveSines: number[] | null = null;
+
+  private pictureProgram: WebGLProgram | null = null;
+  private pictureTexture: WebGLTexture | null = null;
+  private pictureVersion = -1;
+  private pictureWidth = 0;
+
+  /**
+   * FUN_8002706C: VRAM x 0, y 264, `width` halfwords by 240 rows (MoveImage into the draw buffer), drawn over the
+   * whole screen with no depth. The picture is turned into colours again only when the stream wrote VRAM since.
+   */
+  private drawScreenPicture(picture: { vram: Uint16Array; width: number; version: number }): void {
+    const gl = this.gl;
+    const width = Math.min(1024, picture.width);
+    if (!width) return;
+    if (!this.pictureProgram) {
+      const shader = (type: number, src: string) => {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      };
+      const program = gl.createProgram()!;
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+        out vec2 vUv;
+        void main() {
+          vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0;
+          vUv = vec2(p.x, 1.0 - p.y);
+          gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        }`));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision mediump float; uniform sampler2D uPicture; in vec2 vUv; out vec4 color;
+        void main() { color = vec4(texture(uPicture, vUv).rgb, 1.0); }`));
+      gl.linkProgram(program);
+      this.pictureProgram = program;
+      this.pictureTexture = gl.createTexture();
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.pictureTexture);
+    if (picture.version !== this.pictureVersion || width !== this.pictureWidth) {
+      const rgba = new Uint8Array(width * 240 * 4);
+      for (let y = 0; y < 240; y++) {
+        for (let x = 0; x < width; x++) {
+          const c = picture.vram[(264 + y) * 1024 + x], o = (y * width + x) * 4;
+          rgba[o] = (c & 31) << 3;
+          rgba[o + 1] = ((c >> 5) & 31) << 3;
+          rgba[o + 2] = ((c >> 10) & 31) << 3;
+          rgba[o + 3] = 255;
+        }
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, 240, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.pictureVersion = picture.version;
+      this.pictureWidth = width;
+    }
+    gl.useProgram(this.pictureProgram);
+    gl.uniform1i(gl.getUniformLocation(this.pictureProgram, "uPicture"), 0);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
 
   private fadeProgram: { program: WebGLProgram; shade: WebGLUniformLocation } | null = null;
 
