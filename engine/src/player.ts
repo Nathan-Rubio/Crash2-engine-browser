@@ -188,6 +188,26 @@ export class Player {
         rt.ram.w32((0x800607f4 | 0) + 4 * a, camera.position[a]);
         rt.ram.w32((0x80060800 | 0) + 4 * a, camera.rotation[a]);
       }
+      // camera_setup_matrices goes on (80017F48-80018150):
+      // - SetGeomOffset (8004EFE8) with the screen shake g[2] (8006CB78) >> 8 added down, kept for this frame's
+      //   projections; then, unless paused, the shake swings to the other side one step smaller (n > 0: 1 − n, n < 0:
+      //   ~n) until it is 0
+      // - g[37]-g[42] (8006CC04-8006CC18) = g_cameraPos and g_cameraRot, for the scripts (the warp room's portal rings
+      //   look up the yaw g[41], CHeOC state 17)
+      // - g[15] (8006CBAC) = 80060914, and 80060930 / 80060934 / 80060938 = sin12 / 0 / cos12 of it, >> 4
+      const shake = rt.ram.r32(0x8006cb78 | 0) >> 8;
+      rt.screenShake = shake;
+      if (!rt.paused && shake) rt.ram.w32(0x8006cb78 | 0, (shake < 1 ? ~shake : 1 - shake) << 8);
+      else if (!rt.paused) rt.ram.w32(0x8006cb78 | 0, 0);
+      for (let a = 0; a < 3; a++) {
+        rt.ram.w32((0x8006cc04 | 0) + 4 * a, rt.ram.r32((0x800607f4 | 0) + 4 * a));
+        rt.ram.w32((0x8006cc10 | 0) + 4 * a, rt.ram.r32((0x80060800 | 0) + 4 * a));
+      }
+      const yaw = rt.ram.r32(0x80060914 | 0);
+      rt.ram.w32(0x8006cbac | 0, yaw);
+      rt.ram.w32(0x80060930 | 0, rt.sin(yaw) >> 4);
+      rt.ram.w32(0x80060934 | 0, 0);
+      rt.ram.w32(0x80060938 | 0, rt.cos(yaw) >> 4);
       // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
       for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
       // under flags 0x800004 and 0x100 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50

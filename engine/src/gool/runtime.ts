@@ -1332,6 +1332,9 @@ export class GoolRuntime {
     return [r[0] << 8, Math.imul(r[1], -0x100), r[2] << 8];
   }
 
+  /** The screen shake (8006CB78 >> 8) camera_setup_matrices gave SetGeomOffset this frame (`Player.frame`). */
+  screenShake = 0;
+
   /** The fade frame_end drew this frame: 0 none, else the level subtracted (or added, `fadeAdds`) from the screen. */
   fadeShade = 0;
   fadeAdds = false;
@@ -2274,7 +2277,7 @@ export class GoolRuntime {
         // FUN_8001ED60: vector A projected onto the screen (RTPS with the camera matrix 80060774): x from the centre,
         // y up from row 0x6C, depth, all x.8; then the three words at p scaled by 0x118 / depth
         const b = obj + ((w >>> 15) & 7) * 12 + 0x60;
-        const s = screenSetup(ram);
+        const s = screenSetup(ram, this.screenShake);
         const q = gteRtps(cameraMatrix(ram, this), cameraRelative(ram, [ram.r32(v), ram.r32(v + 4), ram.r32(v + 8)]), s.h, s.ofx, s.ofy);
         ram.w32(b, (q.sx - 0x100) * 0x100);
         ram.w32(b + 4, (0x6c - q.sy) * 0x100);

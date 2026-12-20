@@ -72,8 +72,11 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); what shows the warp room's portal rings (CHeOC
-subtype 7, hidden while their v64 is 0).
+Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the camera messages of collision codes 29-38
+(object_world_collide 80029B94, section "World collision").
+The warp room's portals work (2026-12-20; section "Warp room portals"): the rings show in the doorways and walking
+into a portal opens its level (02 → 0x1E checked). It needed the rest of camera_setup_matrices (the camera in the GOOL
+globals g[37]-g[42], g[15], the screen shake's decay; `player.ts`).
 The picture streams ported (2026-12-20; section "Picture streams"; `engine/src/gool/streams.ts`, `test/streams.ts`):
 the warp room's save slots show their level pictures, and its portal ring animation runs.
 The memory card ported (2026-12-20; section "Memory card"; `engine/src/gool/cardmanager.ts`, `memcard.ts` CardPort):
@@ -363,7 +366,13 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
 3 (80022314), 4 (80021A08), 8 (800225C0), 10 (80021F4C), default `camera_set_path(g_currentZone, g_cameraPath,
 g_cameraProgress, 0)` (800200A8) [80025A60]; zone header byte 8005B994 = 5/6/7/9 picks other followers (80022A5C,
 80022E74, 80022F58). `camera_setup_matrices` (80017BC4): `g_cameraPos` (800607F4) x.8, `g_cameraRot` (80060800),
-background colour from the zone header (+0x2B4..0x2B6), zone flag 0x1000 at +0x29C = a wobbling camera.
+background colour from the zone header (+0x2B4..0x2B6), zone flag 0x1000 at +0x29C = a wobbling camera. Its tail
+(80017F48-80018150, ported 2026-12-20 in `Player.frame`): SetGeomOffset (8004EFE8) 0x100 + 8006CC20 across, 0x6C +
+8006CC24 + (g[2] 8006CB78 >> 8) down (the screen shake), then, unless paused, the shake swings to the other side one
+step smaller (n = g[2] >> 8: n > 0 → 1 − n, n < 0 → ~n, 0 clears it); g[37]-g[42] (8006CC04-8006CC18) =
+g_cameraPos and g_cameraRot (the scripts' camera: CHeOC's portal rings read the yaw g[41], BoudC the camera z g[39],
+PartC, WillC and others); 8006083C = g_cameraPos and 80060914 = the path's yaw (see "steer yaw"); g[15] (8006CBAC) =
+80060914, 80060930 / 34 / 38 = sin12 / 0 / cos12 of it >> 4; then FUN_80018294 with the zone header.
 Globals: `g_currentZone` 800608CC, `g_cameraPath` 800608D4, `g_cameraProgress` 800608E0.
 
 **Frame and timing:** `frame_end` (8001645C) [80016E5C]: frame counter 8006CCF0, `g_gameTimer` (80060944) += 1 when
@@ -748,8 +757,9 @@ Crash 2's changes. Everything below is ported unless marked.
 or 0x27AC4 in levels 0x17/0x1D/0x22/0x25 when +0x100 & 0x20000000. A move that got nowhere last frame (flag
 8005F2D0, move kept at 8005F4A0..A8): if the new move is within 10 of it on every axis, x and z are zeroed. After the
 move: not stuck before, x or z moved, and the position changed by < 2 on every axis → keep the move, stuck = 1; else
-stuck = 0. Writes the position, then if +0xA8 & 0x400 handles the event in +0x11C: ≥ 0x40000 → queue request
-(FUN_80025FDC, **not ported, counted**); 0x3000/0x3100 → gool_broadcast_event(0, ev); 0x900 skipped when grounded;
+stuck = 0. Writes the position, then if +0xA8 & 0x400 handles the event in +0x11C: ≥ 0x40000 → a camera message
+(FUN_80025FDC, 80029B94): codes 29-36 (0x4001D-0x40024) message 0, the gates, with 0x100 << (event − 0x4001D);
+codes 37, 38 message 0x100, the settings item (event − 0x40024) << 8 (**not ported, counted**); 0x3000/0x3100 → gool_broadcast_event(0, ev); 0x900 skipped when grounded;
 0x1F00 skipped when the solid floor (ctx+0x1040) ≠ 0; 0x4200 only below water level 8006CD48 − 0x19000, sent as 0x2100
 with 8006CD48; else gool_send_event(0, obj, ev, 1, [0x6400]).
 
@@ -1139,6 +1149,50 @@ had no floor. On the pad the hologram (CHeOC state 5, once Crash has stood still
 the memory card menu (CardC sub 1) and Crash waits in state 32 for event 21; closing the menu sends CHeOC to state 6,
 which frees Crash (state 1). Section "Memory card" has the menu's paths. A level opened onto the pad (the developer
 page, a loaded game) opens the menu again by the same script.
+
+### Warp room portals (2026-12-20; CHeOC in level 02; checked in Node and in the browser)
+
+**The room manager** is CHeOC subtype 3 (state 0, then 1), at the room's centre (0, 1200, 0); v67 is its spawn
+argument (0 on the floor checked), v84 its table (c[246..] there). Each frame its state 1 or 2 calls:
+- **@059:** v64 = atan2(−player.x, −player.z) & 0xFFF, Crash's angle around the centre; v66 = the portal sector:
+  2 for angles 455-911, 3 for 1137-1593, 4 for 1820-2276, 5 for 2503-2959, 6 for 3185-3641, 1 near 0 (below 228 or
+  from 3868: the save pad's side), else 0; v65 = the distance self → player (xz).
+- **@118** with v38 = v66: portal i = v66 − 2 (0-4); its pair in v84 is (level << 8, distance). It gives −1 while
+  v65 < the distance (and on v67 = 5 while the level is locked: g[150] & c[411 + i] == 0 with g[21] bit 0 clear),
+  else the level. A level → **state 3**.
+- **State 3, the warp-out** (level numbers in decimal here, as the script compares them): on v67 = 5 g[131] = 1 for
+  levels 14, 32, 22; game command 10 (80012E4C) with the level;
+  the player gets event 78 with g[41] + 8 (Crash goes to state 67); entry command 1 loads two texture pages picked by
+  the level (Ju1bT / Ju2bT for 30 and 31, Sn1eT / Sn4eT for 14, 17, 19, ...); after 36 frames g[4] |= 0x800000,
+  g[106] = −1, and once g[106] stays −1: g[20] = the level and game command 9, g_nextLevelId = the level.
+- Floor v67 = 0's table: portal 0 (sector 2) level 0x18 at 1177600 (4600 units), 1 → 0x1F at 1177600, 2 → 0x19 at
+  1203200, 3 → 0x0E at 1177600, 4 (sector 6, the Turtle Woods door) → 0x1E at 870400 (3400 units).
+- Other states: 5 / 6 the save pad's menu (section "Memory card"), 7 Cortex's hologram (from state 1 when @16F, which
+  counts the bits of g[46], g[47], g[141], g[142], says so: the first visit; it ran in the browser, Crash in state 66
+  until it ends, then the manager goes to state 2).
+
+**The rings** (CHeOC state 17, at (0, 1200, 0), with children of subtype 7 in states 19 / 20): each frame it looks the
+camera yaw g[41] up in c[390..] (three words each: below the first word, the next two are the portals to light, −256
+none): below 128 none; 753 (none, 0); 1382 (1, 0); 2045 (2, 1); 2727 (3, 2); 3657 (4, 3); 4096 (none, 4). On v67 = 5
+a locked level's portal is dropped (as in @118). A lit portal's pair in this object's own v84 (angle, distance: 722 /
+174080, 1302 / 204800, 2048 / 51200, 2730 / 256000, 3413 / 102400) goes into v64 / v66 (and v65 / v69 for the
+second); the children copy v64 from their creator and draw the wdr0D ring frames (anim +0x3D8) while it is not 0.
+Until 2026-12-20 the engine left g[37]-g[42] at 0 (camera_setup_matrices' tail was not ported), so g[41] stayed 0
+and no ring ever showed.
+
+**Collision at the doors:** walkable floor (class 1, 0..112) runs out along each portal's angle past 4350 units;
+the door frames on either side are solid ground cells (value 0, from 112 up to 2025). Crash pressed against the left
+pillar (at angle 3636) is held there by those cells, as in the game.
+
+**Checked:**
+- Node: from the Turtle Woods door (angle 3413, 2600 out), the pad's up takes Crash past 3400 units in 20 frames; the
+  manager goes to state 3, Crash to state 67, and 60 frames later g_nextLevelId = 0x1E. No faults.
+- Browser: the swirl and the ring show in the doorways (Turtle Woods, from the save pad). With levels 02 and 1E given,
+  Crash (put in front of the door before the save menu opened, a test shortcut) watched Cortex's hologram, then
+  walked into the portal, and the page opened level 1E with Crash warping in.
+
+**Not checked:** the other floors (v67 1-5) and their locks; which door each of 0x18, 0x1F, 0x19, 0x0E is (only
+Turtle Woods = 0x1E was seen); command 10 (80012E4C); the real game in DuckStation.
 
 **camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
 camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the message queue (8002609C: 0 gates,
@@ -1895,8 +1949,8 @@ MoveImage). The picture then sits under everything else.
   level (slot +8; ic22D from 17 on) in each save slot box: record 0's frames 0-3 in Car1T, over the "ICON 1-4"
   placeholders. wdr0D is a 33-frame warp ring (LZSS changes): CHeOC state 16 opens it in g[126] and its subtype-10
   children seek it each frame and draw it into record 0xF6 (Car1T rows 64-127). The rings that show it (CHeOC
-  subtype 7, five depths, anim +0x3D8) stay hidden while their v64, copied from their parent, is 0. In the browser
-  none was shown on the paths tried (the save pad, the Snow Go door); what turns them on is not traced.
+  subtype 7, five depths, anim +0x3D8) stay hidden while their v64, copied from their parent, is 0; the parent
+  picks the portals to light from the camera yaw g[41] (section "Warp room portals").
 - **3C:** bwrnD, 512 × 8 × 32 frames, full screen: an anti-piracy warning. TitOC state 5 opens it and shows it for
   150 frames (X / Start after 60). Only subtype 24 starts in state 5, and no script spawns subtype 24, so the NTSC-U
   title never shows it.

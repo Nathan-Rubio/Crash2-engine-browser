@@ -89,10 +89,11 @@ export function cameraRelative(ram: Ram, p: number[]): number[] {
 }
 
 /** The projection distance (80060884) and the screen offsets the game sets with them. */
-export function screenSetup(ram: Ram): { h: number; ofx: number; ofy: number } {
+export function screenSetup(ram: Ram, shake: number): { h: number; ofx: number; ofy: number } {
   return {
     h: ram.r32(0x80060884 | 0),
     ofx: 0x100 + ram.r32(0x8006cc20 | 0),
-    ofy: 0x6c + ram.r32(0x8006cc24 | 0) + (ram.r32(0x8006cb78 | 0) >> 8),
+    // the shake as camera_setup_matrices found it (8006CB78 >> 8), before it stepped it on
+    ofy: 0x6c + ram.r32(0x8006cc24 | 0) + shake,
   };
 }
