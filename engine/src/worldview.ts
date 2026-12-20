@@ -41,7 +41,8 @@ uniform vec4 uFlash;   // the object's flash colour (0-1) and how far toward it 
 // the zone's world renderer (FUN_80020A24, gamecamera.ts renderSettings): 0 = the default one; 8 = water (8004299C,
 // triangles 80042AB8, quads 80042B7C, wave 800429D0, colours 80042B44 / 80042C2C); 0x20 = colours toward a far colour
 // with depth (8004399C, 800439D4 / 80043A84); 0x8000 = marked vertices' colours a fixed way toward one (80044980,
-// 800449B0 / 80044A04)
+// 800449B0 / 80044A04); 0x200 = waves up and down, and a fade near the camera (80043B5C); 0x40 = a pulse, and a fade
+// near the camera (80043D54); 0x100 = light from two objects (80042C70)
 uniform int uRenderer;
 uniform ivec2 uWaterArgs;   // property 0x1B8: timer shift, size shift
 uniform int uWaterSin[17];  // the game's sine at 0, 64, ..., 1024
@@ -52,6 +53,18 @@ uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000: the amoun
 // 80062A60 (y << 16 | x, camera-relative, world units) and their z, and the camera (g_cameraPos >> 8; 0 for skies)
 uniform ivec4 uDarkLights;
 uniform ivec3 uDarkCam;
+// 0x200 (vertices 80043B74 / 80043C48): the 16 wave bytes (world_wave_phases_update 8002FB84) and, for skies (no zone
+// offset), the camera's x + y in world units (scratch 204)
+uniform int uWave[16];
+uniform int uWaveCam;
+// 0x200 and 0x40: how far past screen depth 600 the near fade reaches (928 / 728: 80043DA0, 80043EC0); 0x40's pulse,
+// the IR0 its marked vertices take (80043D54)
+uniform int uNear;
+uniform int uPulse;
+// 0x100 (per vertex 80042D10): the light away from the objects (g[50] split as 80042C70 does, IR units: byte 2 is
+// red) and at them (g[51]'s bytes as RGBC: byte 0 is red)
+uniform ivec3 uLightA;
+uniform ivec3 uLightB;
 // emitter kinds 4 and 5 (objmesh.ts ModelLight, 8004075C / 80040948): 0 for the others
 uniform int uKind;
 uniform ivec3 uLightRow1;   // light matrix rows 1 and 3 in model space
@@ -68,6 +81,7 @@ uniform vec3 uSplitRow;
 uniform float uDepthShift;
 out vec3 vColor;
 flat out int vFlatBlack; // 0x800004: no light reaches the polygon's first vertex and no vertex is marked
+out float vBlack;          // 0x200 / 0x40: the near fade left this vertex black (all of them: the polygon is skipped)
 out vec3 vSplitColor;
 out float vSplitY;
 flat out vec3 vFront;       // lit kinds: the polygon's colour seen from the front and from behind
@@ -113,6 +127,13 @@ int lightDistance(ivec3 r, int point, int z) {
   return abs(r.z - z) + abs(d >> 16) + abs((d << 16) >> 16);
 }
 
+// 0x100's light colour (IR1-3: colour × 16) between the colour at the objects (RGBC b) and away (far colour a, IR
+// units): DPCS with IR0 = t
+ivec3 lightBetween(ivec3 b, ivec3 a, int t) {
+  ivec3 ir = clamp(a - (b << 4), -0x8000, 0x7fff);
+  return clamp((ir * t + (b << 16)) >> 12, -0x8000, 0x7fff);
+}
+
 // The lit kinds' colour for one side: brightness ((IR1 + 4096) · 7 + 8192) >> 4 (>> 5 behind) less the flash
 // amount, held at 0, as IR0 for DPCS from black (RGBC = 0) toward the far colour; plus the highlight
 // table[|IR3 >> 3| − 384] (nothing below 384, the last entry past 511; >> 3 behind), each byte held to 255
@@ -137,6 +158,9 @@ void main() {
     if ((marks & 2u) != 0u && uWaterColor != 0u)
       vColor = vec3(float(uWaterColor & 255u), float((uWaterColor >> 8) & 255u), float((uWaterColor >> 16) & 255u)) / 255.0;
   }
+  // 0x200: marked vertices (y bit 2) move up by the wave byte at ((x + y) >> 4) & 15, world x + y (80043B74)
+  if (!uModel && uRenderer == 0x200 && (marks & 1u) != 0u)
+    position.y += float(uWave[((int(position.x) + int(position.y) + uWaveCam) >> 4) & 15]);
   gl_Position = uMatrix * vec4(position, 1.0);
   if (uModel && uDepthShift != 0.0) {
     float f = clamp(gl_Position.w + uDepthShift, ${NEAR + 1}.0, ${FAR * 0.99}.0);
@@ -148,6 +172,35 @@ void main() {
     if (d >= 0) vColor = depthCue(vColor, d << uCue.x);
   }
   if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
+  vBlack = 0.0;
+  if (!uModel && uRenderer == 0x40 && ((marks >> 2) & 2u) != 0u) {
+    // 0x40, a polygon with a vertex marked y bit 3 (80043E54): those vertices go toward black by the pulse
+    if ((marks & 2u) != 0u) vColor = depthCue(vColor, uPulse);
+  } else if (!uModel && ((uRenderer == 0x40 && ((marks >> 6) & 1u) != 0u) || (uRenderer == 0x200 && ((marks >> 4) & 2u) != 0u))) {
+    // the near fade (80043DA0 / 80043EC0), for 0x40 polygons whose first vertex has y bit 2 and 0x200 polygons whose
+    // vertices all have y bit 3: from depth 600 + reach to 600 toward the far colour by (reach − (depth − 600)) << 5,
+    // black nearer; a polygon left all black is not drawn (80042390)
+    int z = clamp(int(gl_Position.w), 0, 0xffff) - 600;
+    if (uNear - z >= 0) vColor = z <= 0 ? vec3(0.0) : depthCue(vColor, (uNear - z) << 5);
+    if (all(equal(ivec3(vColor * 255.0 + 0.5), ivec3(0)))) vBlack = 1.0;
+  }
+  if (!uModel && uRenderer == 0x100) {
+    if ((marks & 2u) != 0u) {
+      // y bit 3: toward g[136]'s colour by g[137], as 0x8000 does (80042E50)
+      vColor = depthCue(vColor, uCue.x);
+    } else if ((marks & 1u) == 0u) {
+      // each object gives 4096 − distance (held at 0, 80042D24); the light is g[51]'s colour where they reach 4096,
+      // g[50]'s where neither reaches, between them else; the vertex colour is multiplied by it (DCPL, IR0 = 0).
+      // (y bit 2 alone: the game computes nothing and the vertex takes the GTE's last colour, the vertex before it
+      // or the polygon drawn before; that order is not kept here, so the colour stays as it is)
+      ivec3 at = ivec3(round(aPosition)) - uDarkCam;
+      int s = max(4096 - lightDistance(at, uDarkLights.x, uDarkLights.y), 0)
+        + max(4096 - lightDistance(at, uDarkLights.z, uDarkLights.w), 0);
+      ivec3 light = s == 0 ? uLightA : 4096 - s <= 0 ? uLightB << 4 : lightBetween(uLightB, uLightA, 4096 - s);
+      ivec3 c = ivec3(vColor * 255.0 + 0.5);
+      vColor = vec3(clamp((((c * light) << 4) >> 12) >> 4, 0, 255)) / 255.0;
+    }
+  }
   vFlatBlack = 0;
   if (!uModel && uRenderer == 0x800004) {
     // the polygon's first vertex picks the lights: one is used only if it is within 5600 of it; then each vertex
@@ -243,6 +296,7 @@ uniform ivec3 uClip;
 uniform int uKind;
 uniform ivec4 uSplit;  // render mode 6 (see the vertex shader): the part where level − y >= 0 takes vSplitColor
 flat in int vFlatBlack;
+in float vBlack;
 flat in vec3 vFront;
 in vec3 vSplitColor;
 in float vSplitY;
@@ -266,6 +320,7 @@ void main() {
   if (uKind == 0 ? vOneSided != 0u && !front : uKind == 5 && vOneSided != 0u && vBlend != 0 && !front) discard;
   int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
   if (uClip.x != 0 && ((float(uClip.y) - vModelY >= 0.0) != (uClip.z >= 0))) discard;
+  if (vBlack > 0.9999) discard;
   if (vFlatBlack != 0) {
     if (uMode != -1) discard; // opaque
     color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -386,7 +441,8 @@ export class WorldView {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
     for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
-      "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam"]) {
+      "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
+      "uWaveCam", "uNear", "uPulse", "uLightA", "uLightB"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -793,7 +849,11 @@ export class WorldView {
     const skies = shown.filter((w) => w.sky);
     // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
     gl.uniform3i(u.uDarkCam, 0, 0, 0);
+    // and 0x200's wave adds the camera's x + y (scratch 192 + 196) to their camera-relative vertices
+    const cam8 = this.player ? [0, 1].map((a) => this.player!.runtime.ram.r32((0x800607f4 + 4 * a) | 0) >> 8) : [0, 0];
+    gl.uniform1i(u.uWaveCam, cam8[0] + cam8[1]);
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
+    gl.uniform1i(u.uWaveCam, 0);
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
     const ram = this.player?.runtime.ram;
     if (ram) gl.uniform3i(u.uDarkCam, ...([0, 1, 2].map((a) => ram.r32((0x800607f4 + 4 * a) | 0) >> 8) as [number, number, number]));
@@ -823,22 +883,37 @@ export class WorldView {
     let renderer = r?.renderer ?? 0;
     // 0x200000: the depth cue of 0x20 while g[149] is 0, else a renderer not ported yet (8004599C)
     if (renderer === 0x200000) renderer = g149 === 0 ? 0x20 : 0;
-    // not ported yet: 0x200 (80043B5C), 0x100 (80042C70), 0x40 (80043D54), DirnD (80045C18)
-    if ((renderer !== 8 && renderer !== 0x20 && renderer !== 0x8000 && renderer !== 0x800004) || !this.effects) renderer = 0;
+    // not ported yet: DirnD (80045C18)
+    if (![8, 0x20, 0x8000, 0x800004, 0x200, 0x100, 0x40].includes(renderer) || !this.effects) renderer = 0;
     gl.uniform1i(u.uRenderer, renderer);
     if (!r) return;
+    // 0x200: the wave bytes main_loop made this frame (8002FB84); the near fade's reach, 928 for 0x200, 728 for 0x40
+    gl.uniform1iv(u.uWave, Array.from(this.player?.runtime.waveTable ?? new Uint8Array(16)));
+    gl.uniform1i(u.uNear, renderer === 0x40 ? 728 : 928);
+    // 0x40's setup (80043D54): the pulse from the game timer world_render gets (scratch 28): (timer << 7) & 0xFFF,
+    // folded back past 2048
+    const ram0 = this.player?.runtime.ram;
+    const t = ((ram0 ? ram0.r32(0x80060944 | 0) : this.timer) << 7) & 0xfff;
+    gl.uniform1i(u.uPulse, t > 2048 ? 4096 - t : t);
+    // 0x100's setup (80042C70): g[50] (8006CC38) << 4 split into IR1-3 = bytes 2, 1, 0 × 16; g[51] (8006CC3C) as RGBC
+    const g50 = ram0 ? (ram0.r32(0x8006cc38 | 0) << 4) >>> 0 : 0, g51 = ram0 ? ram0.r32(0x8006cc3c | 0) >>> 0 : 0;
+    gl.uniform3i(u.uLightA, (g50 >>> 16) & 0xff0, (g50 >>> 8) & 0xff0, g50 & 0xff0);
+    gl.uniform3i(u.uLightB, g51 & 0xff, (g51 >>> 8) & 0xff, (g51 >>> 16) & 0xff);
     gl.uniform2i(u.uWaterArgs, r.water[0], r.water[1]);
     if (!this.waveSines) this.waveSines = this.camera!.waveSines();
     gl.uniform1iv(u.uWaterSin, this.waveSines);
     gl.uniform1ui(u.uWaterColor, g136 & 0xffffff);
-    // the far colour: 0x20 splits property 0x1DE[0] (8004399C), 0x8000 splits g[136] << 4 (80044980): RFC from
-    // bits 20-27, GFC 12-19, BFC 4-11 of the word
-    // 0x800004's setup (80044A70) sets it to black
-    const far = renderer === 0x8000 ? (g136 << 4) >>> 0 : renderer === 0x800004 ? 0 : r.cue[0] >>> 0;
-    gl.uniform3i(u.uFarColor, (far >>> 20) & 0xff, (far >>> 12) & 0xff, (far >>> 4) & 0xff);
+    // the far colour: 0x20 splits property 0x1DE[0] (8004399C), 0x8000 and 0x100 split g[136] << 4 (80044980,
+    // 80042E50): RFC from bits 20-27, GFC 12-19, BFC 4-11 of the word; 0x800004's setup (80044A70) and 0x40's
+    // (80043D54) set it to black; 0x200's keeps the zone's, which camera_setup_matrices set (header +0x2B4, SetFarColor
+    // 8004EFC8)
+    const far = renderer === 0x8000 || renderer === 0x100 ? (g136 << 4) >>> 0 : renderer === 0x800004 || renderer === 0x40 ? 0 : r.cue[0] >>> 0;
+    const fog = this.camera?.zone?.fog;
+    if (renderer === 0x200 && fog) gl.uniform3i(u.uFarColor, fog[0], fog[1], fog[2]);
+    else gl.uniform3i(u.uFarColor, (far >>> 20) & 0xff, (far >>> 12) & 0xff, (far >>> 4) & 0xff);
     const ram = this.player?.runtime.ram;
     if (ram) gl.uniform4i(u.uDarkLights, ...([0, 4, 8, 12].map((o) => ram.r32((0x80062a58 + o) | 0)) as [number, number, number, number]));
-    if (renderer === 0x8000) gl.uniform3i(u.uCue, g137, 0, 0);
+    if (renderer === 0x8000 || renderer === 0x100) gl.uniform3i(u.uCue, g137, 0, 0);
     else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
   }
   private waveSines: number[] | null = null;

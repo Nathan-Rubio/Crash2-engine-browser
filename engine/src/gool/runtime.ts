@@ -2641,12 +2641,41 @@ export class GoolRuntime {
     });
   }
 
+  /** The 16 bytes world_wave_phases_update (8002FB84) left at 1F800100 this frame, for the 0x200 world renderer. */
+  readonly waveTable = new Uint8Array(16);
+
+  /**
+   * world_wave_phases_update? (8002FB84): 16 phases at 8005F4AC, a triangle wave of size 8005F214 (127) stepped by
+   * 8005F210 (10). With `reset` (FUN_8002F228) phase i = ((size + 1) / 8)·i − size; else, unless the game is paused,
+   * each phase += step and goes back to 1 − size past size, and the table at 1F800100 gets |phase| as bytes. main_loop
+   * runs it right before world_render, when the world is drawn (g_updateMask 1) and the zone has worlds; the
+   * scratchpad is overwritten later in the frame (gool_scratchpad_setup), so the table is kept here too.
+   */
+  wavePhases(reset: boolean): void {
+    const ram = this.ram;
+    const step = ram.r32(0x8005f210 | 0), size = ram.r32(0x8005f214 | 0);
+    for (let i = 0; i < 16; i++) {
+      const at = (0x8005f4ac + 4 * i) | 0;
+      if (reset) ram.w32(at, Math.trunc((size + 1) / 8) * i - size);
+      else {
+        if (ram.r32(G.paused) === 0) {
+          const v = ram.r32(at) + step;
+          ram.w32(at, v > size ? 1 - size : v);
+        }
+        this.waveTable[i] = Math.abs(ram.r32(at)) & 0xff;
+        ram.w8((0x1f800100 + i) | 0, this.waveTable[i]);
+      }
+    }
+  }
+
   /**
    * FUN_8002F228(fresh): the state of one attempt at the level, from level_preload_common_gool (fresh) and the
-   * restore. object_world_collide(0, 0, 0) and world_wave_phases_update(1) have nothing kept here to reset.
+   * restore. object_world_collide(0, 0, 0) has nothing kept here to reset; world_wave_phases_update(1) resets the
+   * wave phases (8002F30C).
    */
   private attemptReset(fresh: boolean): void {
     const ram = this.ram;
+    this.wavePhases(true);
     for (const a of [0x8006cc94, 0x8006cc68, 0x8006cc74, 0x8006cd68, 0x8006cd90, 0x80068fe4]) ram.w32(a | 0, 0);
     if (ram.r32(0x8006cd14 | 0) !== 2) ram.w32(0x8006cca0 | 0, 0);
     ram.w32(0x8006cc98 | 0, 1);

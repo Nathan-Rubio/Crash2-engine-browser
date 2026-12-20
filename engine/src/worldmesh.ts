@@ -4,7 +4,7 @@ import { oddPolygon, reachableRecords, type Scenery } from "./scenery.ts";
 
 /**
  * Bytes per vertex: f32 x3 position, u8 x3 colour + the vertex flags (bits 0-1: y bits 2-3; bits 2-3: the same bits
- * of all the polygon's vertices or'd), f32 x3 depth point, u32 texture, f32 x3 the polygon's first vertex (the one
+ * of all the polygon's vertices or'd; bits 4-5: and'd; bits 6-7: the polygon's first vertex's), f32 x3 depth point, u32 texture, f32 x3 the polygon's first vertex (the one
  * the 0x800004 renderer picks its lights by, 80044BB4).
  */
 export const WORLD_STRIDE = 44;
@@ -91,6 +91,8 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
       const last = p.verts.length === 4 ? p.verts.slice(1) : p.verts;
       const point = [0, 1, 2].map((a) => last.reduce((n, k) => n + s.positions[3 * k + a], 0) / 3 + origin[a]);
       const polyFlags = p.verts.reduce((n, k) => n | s.vertexFlags[k], 0) & 3;
+      const allFlags = p.verts.reduce((n, k) => n & s.vertexFlags[k], 3) & 3;
+      const firstFlags = s.vertexFlags[p.verts[0]] & 3;
       for (const corner of tri) {
         const k = p.verts[corner];
         const o = v++ * WORLD_STRIDE;
@@ -98,8 +100,9 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
         const c = 4 * s.colorIndex[k];
         for (let a = 0; a < 3; a++) out.setUint8(o + 12 + a, s.colors[c + a]);
         // bit 0: the water renderer moves the vertex (y bit 2), bit 1: it may take the water colour (y bit 3);
-        // bits 2-3: those bits of any of the polygon's vertices (80044D68 tests them or'd)
-        out.setUint8(o + 15, s.vertexFlags[k] | (polyFlags << 2));
+        // bits 2-3: those bits of any of the polygon's vertices (80044D68 and 80043D84 test them or'd), bits 4-5 of
+        // all of them (80043C2C / 80043D34), bits 6-7 of its first vertex (80043D84 / 80043EA0)
+        out.setUint8(o + 15, (s.vertexFlags[k] & 3) | (polyFlags << 2) | (allFlags << 4) | (firstFlags << 6));
         for (let a = 0; a < 3; a++) out.setFloat32(o + 16 + 4 * a, point[a], true);
         out.setUint32(o + 28, (p.texture & 0xfff) | (corner << 12) | (base << 14), true);
         for (let a = 0; a < 3; a++) out.setFloat32(o + 32 + 4 * a, s.positions[3 * p.verts[0] + a] + origin[a], true);

@@ -168,7 +168,7 @@ export class Player {
     held: number,
     zoneEid: number | null,
     steerYaw: number,
-    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][] } | null = null,
+    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][]; zone?: { worlds: number[] } | null } | null = null,
     gameMode: number | null = null,
   ): void {
     if (!this.obj) return;
@@ -186,17 +186,23 @@ export class Player {
       }
       // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
       for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
-      // under flag 0x800004 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50 (80062A60 /
-      // A64), camera-relative in world units as (y & 0xFFFE) << 16 | x and z; far away (0x80008000, −0x8000) without
-      if (rt.ram.r32(0x80062ad8 | 0) & 0x800004) {
+      // under flags 0x800004 and 0x100 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50
+      // (80062A60 / A64), camera-relative in world units as (y & 0xFFFE) << 16 | x and z; far away (0x80008000,
+      // −0x8000) without. 0x100's setup comes second and also leaves 8006CC48's far while 8006CC4C >> 8 is 0
+      const zoneFlags = rt.ram.r32(0x80062ad8 | 0);
+      if (zoneFlags & 0x800104) {
         const cam = [0, 1, 2].map((a) => rt.ram.r32((0x800607f4 + 4 * a) | 0));
         for (const [ptr, at] of [[0x8006cc48, 0x80062a58], [0x8006cd50, 0x80062a60]]) {
           const o = rt.ram.r32(ptr | 0);
+          const off = zoneFlags & 0x100 && ptr === 0x8006cc48 && rt.ram.r32(0x8006cc4c | 0) >> 8 === 0;
           const d = (a: number) => (rt.ram.r32((o + 0x60 + 4 * a) | 0) - cam[a]) >> 8;
-          rt.ram.w32(at | 0, o ? ((d(1) & 0xfffe) << 16) | (d(0) & 0xffff) : 0x80008000 | 0);
-          rt.ram.w32((at + 4) | 0, o ? d(2) : -0x8000);
+          rt.ram.w32(at | 0, o && !off ? ((d(1) & 0xfffe) << 16) | (d(0) & 0xffff) : 0x80008000 | 0);
+          rt.ram.w32((at + 4) | 0, o && !off ? d(2) : -0x8000);
         }
       }
+      // main_loop (80011C88): the wave phases step right before world_render, when the world is drawn and the zone
+      // has worlds
+      if (rt.ram.r32(G.updateMask) & 1 && camera.zone?.worlds.length) rt.wavePhases(false);
     }
     rt.physics.setPad(held);
     rt.frame();

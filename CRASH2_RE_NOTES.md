@@ -66,12 +66,12 @@ save record 0, Crash's deaths fade the screen out, restore the record (he is bac
 on the saved path, the entities as they were) and fade back in. g_updateMask now runs as the game's (0x0C01FFFF,
 g_updateMaskNext copied at frame_end).
 Turned (kind 1) solid boxes ported (section "Turned solid boxes"; `solids.ts`, `collision.ts`, `test/turned.ts`).
-Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0) and the 0x8000 tint ported
+Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149] is 0), the 0x8000 tint, and
+(2026-12-20) the waves and near fade (0x200), the pulse (0x40) and the light from two objects (0x100) ported
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the other zone renderers (0x200, 0x100, 0x40,
-DirnD); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
+Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
 room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
 again).
 The pause ported (2026-12-19; `runtime.ts` pauseCheck, section "Game loop", main_loop step "Pause"; `test/pause.ts`):
@@ -1342,13 +1342,13 @@ handlers of an earlier one):
 | 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
 | 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
 | 0x800004 | ACC = 10, ADC = 0x12, light points 80062A58..A64 from 8006CC48 / 8006CD50 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | yes (2026-12-18) |
-| 0x200 | | 80043B5C / 80043B74 / 80043C48 / 80043C2C / 80043D34 | 19 1D 20 21 22 | no |
-| 0x100 | a50 = 8006CC38 << 4, ac0 = g[136] << 4, ac4 = g[137], object positions 8006CD50 / 8006CC48 | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | no |
+| 0x200 | | 80043B5C / 80043B74 / 80043C48 / 80043C2C / 80043D34 | 19 1D 20 21 22 | yes (2026-12-20) |
+| 0x100 | a50 = 8006CC38 << 4, a54 = 8006CC3C, ac0 = g[136] << 4, ac4 = g[137], light points from 8006CD50 / 8006CC48 (the latter only while 8006CC4C >> 8 ≠ 0) | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | yes (2026-12-20) |
 | 0x8000 | ac0 = g[136] << 4, ac4 = g[137] | 80044980 / default / default / 800449B0 / 80044A04 | 02 | yes |
 | 0x8 | prop 0x1B8: a48 = p0, a4c = p1; ac0 = g[136] | 8004299C / 80042AB8 / 80042B7C / 80042B44 / 80042C2C | 02 0A 0D 1E 23 | yes |
 | 0x20 | prop 0x1DE: ab4 = p0, ab8 = p1, abc = p2; AE4 = 8, AE0 = 0xC | 8004399C / default / default / 800439D4 / 80043A84 | 07 16 | yes (not AE0/AE4) |
 | 0x200000 | g[149] (8006CDC4) == 0: as 0x20; else a54 = g[149] | 8004599C / default / default / 800459A8 / 80045AB4 | 0F | the 0x20 case |
-| 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | no |
+| 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | yes (2026-12-20) |
 | g_updateMask 0x1000000 | "DirnD" | 80045C18 / 80045D88 / 80045F40 / default emits | | no |
 
 (0x20000, in 15 17 18 19 1B 20 21 24, is the path-grid slide of the collision code, not a renderer.) g[136] / g[137] /
@@ -1379,10 +1379,52 @@ a flat black POLY_F3 (0x20000000) instead (see-through texels filled; the engine
 **Tint (0x8000).** Setup 80044980: far colour from g[136] << 4 as above, scratch 532 = g[137]. Emitters 800449B0 /
 80044A04: vertices with word bit 19 set get DPCS with IR0 = g[137].
 
+**Waves and the near fade (0x200).** Vertices (80043B74 triangles, 80043C48 quads) with word bit 18 move up: y +=
+the byte at scratch 256 + (((VXY y + VXY x + scratch 204) >> 4) & 15), scratch 204 = scratch 192 + 196 (the camera's x
+and y >> 8, set by the setup 80043B5C), so the index is ((world x + world y) >> 4) & 15. The 16 bytes come from
+`world_wave_phases_update?` (8002FB84), which main_loop calls right before world_render (80011C88; only when the world
+is drawn and the zone has worlds): 16 phases at 8005F4AC, each += 8005F210 (10) a frame unless paused and back to
+1 − 8005F214 (−126) past 8005F214 (127); the table is |phase|. FUN_8002F228 resets them (8002F30C, argument 1): phase
+i = ((127 + 1) / 8)·i − 127. Emitters 80043C2C / 80043D34: a polygon whose vertices **all** have word bit 19 goes to
+the near fade at 80043DA0 / 80043EC0 with reach 928; others the default emitters. On the disc these zones move the
+water surfaces (19, 20, 21: tens of thousands of vertices); 0x200 is the last renderer flag in 19 20 21 (0xA0201), 1D
+and 22 (0xA11, 0xA01).
+
+**The near fade** (80043DA0 triangles, 80043EC0 quads; reach t9 = 928 for 0x200, 728 for 0x40): per vertex, z = SZ −
+600; when reach − z ≥ 0 the colour becomes 0 if z ≤ 0, else DPCS toward the far colour with IR0 = (reach − z) << 5;
+farther vertices keep their colour. If every vertex's colour is then 0 the polygon is not drawn at all (80042390, the
+next polygon). The far colour is the zone's (camera_setup_matrices: header +0x2B4..2B6 through SetFarColor 8004EFC8,
+<< 4) for 0x200, black for 0x40 (its setup); every such zone on the disc has a black far colour.
+
+**Pulse (0x40).** Setup 80043D54: far colour 0 (ctc2 zero), scratch 132 = t = (scratch 28 << 7) & 0xFFF, 4096 − t past
+2048 (scratch 28 = world_render's fourth argument, g_gameTimer: 0 to 2048 and back every 32 frames). Emitters 80043D84
+/ 80043EA0: if **any** vertex has word bit 19, the vertices with it get DPCS toward black with IR0 = scratch 132 (they
+pulse darker); else if the **first** vertex has word bit 18, the near fade with reach 728; else the default emitter.
+Levels 12 and 1A (0x40 and 0x4040).
+
+**Light from two objects (0x100).** Setup 80042C70: scratch 496/500/504 = g[50] (8006CC38) << 4 split as bytes 2, 1, 0
+× 16 (light A, IR units); scratch 144 = g[51] (8006CC3C) as a colour word (light B: byte 0 red); 520/524/528 = g[51]'s
+bytes 0, 1, 2 × 16; 508/512/516 = g[136] << 4 split as A; 532 = g[137]; the light points 80062A58..A64 (as 0x800004's:
+8006CC48, used only while 8006CC4C >> 8 ≠ 0, and 8006CD50, camera-relative world units). Per vertex (80042D10, called by
+the emitters 80042E84 / 80042F08 for each vertex): word bit 19: DPCS of the vertex colour toward the g[136] colour by
+g[137] (as 0x8000); else word bit 18: nothing is computed and the vertex takes the GTE's last colour (the vertex before,
+or the polygon drawn before; the engine keeps the vertex colour, as it does not keep the draw order); else s = Σ max(0,
+4096 − (|dz| + |dy| + |dx|)) over the two points (x and y from the packed words' difference), light = A when s = 0, B
+(× 16) when s ≥ 4096, else DPCS from B toward A by 4096 − s (the IR registers), and the colour = vertex colour × light
+(DCPL with IR0 = 0: c·L >> 12, L = light byte × 16). In the intro (1C, zone Ib_sZ, flags 0x500) IntOC sets 8006CC48 and
+raises g[50] and g[51] together from frame 294 on: Cortex's cave fades in lit from it. In the warp room (02) 0x100 is
+on in parts of 0__2Z, 10_2Z, 30_2Z, 40_2Z, not reached while its memory card menu is not ported.
+
 Engine: `GameCamera.renderSettings` does the property part each frame (the last renderer flag set wins; 0x1B8 and
 0x1DE values persist like the game's globals), `Player.renderGlobals` reads g[136], g[137], g[149], and the world
 vertex shader does the wave, the colour and DPCS per vertex (screen depth = clip w, world units). Objects and the
-stand-in marker are left alone. The page's "Fog and light" box turns the zone renderers off.
+stand-in marker are left alone. The page's "Fog and light" box turns the zone renderers off. 0x200, 0x40 and 0x100
+(2026-12-20): `worldmesh.ts` keeps each polygon's marks and'd (vertex byte bits 4-5) and its first vertex's (bits 6-7)
+beside the or'd ones, `GoolRuntime.wavePhases` is 8002FB84 (stepped by `Player.frame` before the objects, as main_loop
+does), and the shader does the wave, the near fade (an all-black polygon: its fragments are discarded; the engine draws
+quads as two triangles, so each half is tested on its own), the pulse and the two-object light. Checked in the
+browser: the water in 19 bobs, 12's ceiling near the camera fades and its marked structure pulses darker by up to half,
+1C's cave starts dark and brightens with g[50] / g[51]. Not compared with the real game.
 
 ## Object models and drawing (checked 2026-12-16 in Ghidra; `engine/src/objmodel.ts`, `objmesh.ts`, every SVTX frame and every level's draws by `engine/test/objects.ts`)
 
