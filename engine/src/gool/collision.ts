@@ -1207,7 +1207,12 @@ export class WorldCollision {
     // the event a cell left at +0x11C
     const event = ram.r32(obj + 0x11c) >>> 0;
     if (event > 0x3ffff) {
-      rt.count("collision: queue request for trigger codes 29-38 (FUN_80025FDC)");
+      // 80029B94: trigger codes 29-38 are camera messages (FUN_80025FDC, run by the next camera_update):
+      // - 29-36 (0x4001D-0x40024): message 0, the current path's gates with bit 1 << (code − 29); the game shifts
+      //   0x100 by (event − 0x4001D) with sllv, which keeps the low 5 bits
+      // - 37, 38: message 0x100, the camera settings item (code − 36)
+      if (event > 0x40024) rt.cameraMessage?.(0x100, [(event - 0x40024) << 8]);
+      else rt.cameraMessage?.(0, [(0x100 << ((event - 0x4001d) & 31)) | 0]);
       return;
     }
     let arg = 0x6400;

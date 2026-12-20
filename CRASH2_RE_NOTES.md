@@ -72,8 +72,8 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the camera messages of collision codes 29-38
-(object_world_collide 80029B94, section "World collision").
+Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
+Collision codes 29-38 send their camera messages (2026-12-20; section "World collision", "Camera trigger cells").
 The warp room's portals work (2026-12-20; section "Warp room portals"): the rings show in the doorways and walking
 into a portal opens its level (02 → 0x1E checked). It needed the rest of camera_setup_matrices (the camera in the GOOL
 globals g[37]-g[42], g[15], the screen shake's decay; `player.ts`).
@@ -759,9 +759,22 @@ or 0x27AC4 in levels 0x17/0x1D/0x22/0x25 when +0x100 & 0x20000000. A move that g
 move: not stuck before, x or z moved, and the position changed by < 2 on every axis → keep the move, stuck = 1; else
 stuck = 0. Writes the position, then if +0xA8 & 0x400 handles the event in +0x11C: ≥ 0x40000 → a camera message
 (FUN_80025FDC, 80029B94): codes 29-36 (0x4001D-0x40024) message 0, the gates, with 0x100 << (event − 0x4001D);
-codes 37, 38 message 0x100, the settings item (event − 0x40024) << 8 (**not ported, counted**); 0x3000/0x3100 → gool_broadcast_event(0, ev); 0x900 skipped when grounded;
+codes 37, 38 message 0x100, the settings item (event − 0x40024) << 8 (ported 2026-12-20, `collision.ts`, through
+`rt.cameraMessage` to `GameCamera.post`; the sllv keeps the shift's low 5 bits); 0x3000/0x3100 → gool_broadcast_event(0, ev); 0x900 skipped when grounded;
 0x1F00 skipped when the solid floor (ctx+0x1040) ≠ 0; 0x4200 only below water level 8006CD48 − 0x19000, sent as 0x2100
 with 8006CD48; else gool_send_event(0, obj, ev, 1, [0x6400]).
+
+**Camera trigger cells** (codes 29-38 on the disc, 2026-12-20): cells carrying them are in 24 levels' zones. Code 34
+(gate bit 0x20) is the most common: thin floors at the bottom of pits (0A, 0C-0E, 10, 11, 13, 15, 17, 1B, 1E, 1F,
+23, 24, 26, 27), matched by bit-0x20 gates of type 1 or 3 on the zone's paths (58 + 14 path ends): falling in, the
+camera leaves the path for follow mode 7 or 6 and watches Crash drop. Codes 30 / 32 (bits 2 / 8) are tall sheets at
+path forks (0A, 0C, 0F, 15, 1B, 1F, 23), matched by type-2 gates (links: which path the camera takes at that end) or
+type 3. Code 29 / 31 / 35 (bits 1 / 4 / 0x40) only in 0F. Code 37 (settings item 1) in 1E and 1F, code 38 (item 2)
+in 15, 17, 1B, 24. Code 33 (bit 0x10) is on no cell; what sends the bit-0x10 gates (60 type-1 path ends, 02's warp room among them)
+is not traced (GOOL opcode 0x48, or the camera's own box checks, are the candidates). Checked in Node and the browser: in 1E, walking south off start record 3 (zone 18_uZ)
+Crash falls onto the code-34 cells at y ≈ 4794, the message goes out and the camera switches from follow mode 5 to 7
+and looks down the pit; crossing 1E's code-37 sheet (z ≈ 34700, zone 30_uZ) sends settings item 1. In 0F, R1_fZ's
+code 30 sends bit 2.
 
 **collide_substeps** (80029D0C): n = max(|dx|/0x6400, |dy|/0x25800, |dz|/0x6400) + 1 steps of
 d·((i << 8)/n) >> 8 each. (A pre-pass, collide_path_grid_slide? 8002E884, runs when g_updateMask & 0x4000000 and the
