@@ -1,6 +1,6 @@
 // Sound in the page: an AudioContext at 44100 Hz with the SPU worklet, started by the first click or key press (the
-// browser allows sound only after one). The game's sound code (sound.ts) runs on this side and its messages go over
-// in one batch per task.
+// browser allows sound only after one). The game's sound code runs on this side (Crash 2's in gamesound.ts, inside the
+// GOOL runtime, which sends through `post`; Crash 1's sound.ts) and its messages go over in one batch per task.
 import type { AudioMessage, AudioStatus } from "./host.ts";
 import { Sound } from "./sound.ts";
 import workletUrl from "./worklet.ts?worker&url";
@@ -77,6 +77,9 @@ export class AudioOutput {
     })();
     return this.starting;
   }
+
+  /** Sends a message to the audio side (Crash 2's sound code, through Player). */
+  readonly post = (m: AudioMessage): void => this.send(m);
 
   private send(m: AudioMessage): void {
     if (m.t === "reset") this.queue = this.queue.filter((q) => q.t === "reset");

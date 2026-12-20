@@ -14,6 +14,8 @@ import { ObjectPhysics } from "./physics.ts";
 import { SolidObjects, pointInBox, boxesOverlap } from "./solids.ts";
 import { R3000, R, NativeFault } from "./r3000.ts";
 import { cameraMatrix, cameraRelative, gteRotate, gteRtps, screenSetup } from "./gte.ts";
+import { GameSound, SND } from "../audio/gamesound.ts";
+import type { AudioMessage } from "../audio/host.ts";
 
 // ---- addresses in SCUS_941.54 ----
 const EXE_BASE = 0x80010000 | 0;
@@ -164,7 +166,9 @@ export class GoolRuntime {
   cameraMessage: ((kind: number, args: number[]) => void) | null = null;
   /** The game camera, for the checkpoints: where it is, and putting it back (see CheckpointCamera). */
   checkpointCamera: CheckpointCamera | null = null;
-  private readonly nsf: Nsf;
+  /** The level's sound (audio/gamesound.ts): sound effects and music. */
+  readonly sound: GameSound;
+  readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
   // s6 stack pointer, s7 frame pointer
@@ -176,7 +180,8 @@ export class GoolRuntime {
    * first (the program image, then main_loop's game_globals_init 8002EFE4); with it, the memory the previous level
    * left (a level switch: the program's globals stay as they were, the level's own memory is new).
    */
-  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, carry?: LevelCarry) {
+  constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, carry?: LevelCarry,
+    audio: ((m: AudioMessage) => void) | null = null) {
     this.nsf = nsf;
     this.ram = new Ram(nsf, HEAP_START);
     const ram = this.ram;
@@ -185,6 +190,9 @@ export class GoolRuntime {
       // PS-X EXE: text/data size at 0x1C, loaded at 0x80010000 from file offset 0x800
       const size = new DataView(exe.buffer, exe.byteOffset).getUint32(0x1c, true);
       ram.load(EXE_BASE, exe.subarray(0x800, 0x800 + size));
+      // the system init at boot (80015770): every voice's pitch scale 8006CD2C, 0x1000 (0x1016 on the consoles
+      // whose FUN_8004BF2C answers 3 or more)
+      ram.w32(SND.pitchScale, 0x1000);
       this.gameGlobalsInit();
     }
     // the NSD level header (from +headerOffset to the end of the spawn records), as nsf_open keeps it
@@ -200,6 +208,8 @@ export class GoolRuntime {
     ram.w32(G.pageCount2, 0x25);
     for (let i = 0; i < 0x25; i++) ram.w16(G.pageCount2 + 4 + 0x2c * i + 4, 1);
     this.initObjects();
+    // the ADIO and MIDI entry types' handler slot 0 (sound_system_init 800324A8, music_init 80033D10)
+    this.sound = new GameSound(this, ram.r32(header + 8), audio);
     // zdat_level_start (8001F9C4): g_updateMask and g_updateMaskNext 0x0C01FFFF; then level_preload_common_gool's
     // FUN_8002F228(1) (the per-attempt state, below)
     ram.w32(G.updateMask, PLAY_MASK);
@@ -727,7 +737,7 @@ export class GoolRuntime {
       this.kill(c, event);
       c = next;
     }
-    this.count("kill: sound voices (FUN_80032808)");
+    this.sound.release(obj); // FUN_80032808
     const flags = G.entityFlags + 4 * (ram.r32(obj + 0xb8) >> 8);
     ram.w32(flags, ram.r32(flags) & ~1);
     ram.w32(obj, 0);
@@ -1253,19 +1263,25 @@ export class GoolRuntime {
    * screen (gool_object_spawn(list 7 8006CB50, DispC, subtype 4), kept in g_pauseObject; a failed spawn leaves the
    * game running) and keeps the clock (g_curFrame+0xC, g_vsyncTicks). Start while it is open sends it event 0xC00 and
    * the game stays paused: the screen closes itself (DispC state 19) and clears g_pauseObject, and the next frame
-   * unpauses and puts the clock back, so g_frameCount goes on from where the pause began. 8005F18C (1 paused, −1 on
-   * leaving, else 0) is for the sound and is not kept here.
+   * unpauses and puts the clock back, so g_frameCount goes on from where the pause began. The sound's pause signal
+   * 8005F18C: 1 the frame the game pauses, −1 the frame it goes on (the music fades out and back, sound_update), 0
+   * when Start does nothing (the event to the pause screen leaves it as it was).
    */
   pauseCheck(): void {
     const ram = this.ram;
     const paused = ram.r32(G.paused);
     const pauseObject = ram.r32(G.pauseObject);
-    if (!(ram.r32(0x80069944 | 0) & 0x800) && (paused !== 1 || pauseObject !== 0)) return;
-    if (ram.r32(0x8006cd14 | 0) !== 0 || ram.r32(CK.fade) !== 0 || ram.r32(0x8006cc98 | 0) === 0) return;
+    if ((!(ram.r32(0x80069944 | 0) & 0x800) && (paused !== 1 || pauseObject !== 0)) ||
+      ram.r32(0x8006cd14 | 0) !== 0 || ram.r32(CK.fade) !== 0 || ram.r32(0x8006cc98 | 0) === 0) {
+      ram.w32(SND.pauseSignal, 0);
+      return;
+    }
     if (paused !== 0) {
       ram.w32(G.paused, 0);
-      if (pauseObject === 0) ram.w32(G.frameCount, this.pausedClock);
-      else {
+      if (pauseObject === 0) {
+        ram.w32(SND.pauseSignal, -1);
+        ram.w32(G.frameCount, this.pausedClock);
+      } else {
         const argv = this.scratch(1);
         ram.w32(argv, 0);
         this.sendEvent(0, pauseObject, 0xc00, 1, argv);
@@ -1280,10 +1296,22 @@ export class GoolRuntime {
       if (obj > -0xff) {
         ram.w32(G.paused, 0);
         ram.w32(G.pauseObject, 0);
+        ram.w32(SND.pauseSignal, 0);
         return;
       }
       this.pausedClock = ram.r32(G.frameCount);
+      ram.w32(SND.pauseSignal, 1);
     }
+  }
+
+  /**
+   * FUN_8001EC2C(p, out, 1): a world point (x.8) in the sound's camera space, x.8 with y flipped. Its matrix 800607D4
+   * and place 8006083C are copies of the camera matrix 80060774 and g_cameraPos (camera_setup_matrices), except in
+   * zones whose header +0x29C has 0x1000, which no zone on the disc has.
+   */
+  viewPoint(p: number[]): number[] {
+    const r = gteRotate(cameraMatrix(this.ram, this), cameraRelative(this.ram, p));
+    return [r[0] << 8, Math.imul(r[1], -0x100), r[2] << 8];
   }
 
   /** The fade frame_end drew this frame: 0 none, else the level subtracted (or added, `fadeAdds`) from the screen. */
@@ -1327,6 +1355,8 @@ export class GoolRuntime {
       this.fadeShade = ((((b - a) * (drawn & 0xf)) >> 4) + a) & 0xff;
       this.fadeAdds = (mask & 0x800000) !== 0;
     }
+    // sound_update (800334A0), after the fade and the screen's backdrop
+    this.sound.update();
     ram.w32(G.updateMask, ram.r32(G.updateMaskNext));
   }
   /** A script fault stops that object (the player stops updating; others are removed) and is recorded. */
@@ -1792,16 +1822,24 @@ export class GoolRuntime {
         case 0x3f: case 0x46: callA(() => this.opSpawn(obj, w)); break;
         case 0x40: callA(() => this.opEntry(obj, w)); break;
         case 0x41: callA(() => {
-          this.refC(obj, w >>> 12);
-          this.refC(obj, w);
-          this.count("op 41 play sound (FUN_80032B7C)");
-          ram.w32(obj + 0x12c, 0);
+          // gool_op_play_sound (80038C14): the volume operand (bits 12-23, a halfword), the sample operand (bits
+          // 0-11, the word naming it); sound_play's handle into +0x12C
+          const volume = this.refC(obj, w >>> 12);
+          const sample = this.refC(obj, w);
+          ram.w32(obj + 0x12c, this.sound.play(obj, sample, ram.s16(volume)));
         }); break;
         case 0x42: callA(() => {
-          this.refC(obj, w);
-          if ((w >>> 12) & 0x3f) this.varC(obj, (w >>> 12) & 0x3f);
-          this.count("op 42 sound control (FUN_80032F18)");
-          ram.w32(obj + 0xd4, 0);
+          // gool_op_sound_control (80038D08): the operand (bits 0-11), the target from a variable (bits 12-17; 0 the
+          // next sound's template), the kind (bits 20-23; 15 = stop), bit 18 stop when the fades end, bit 19 fade;
+          // sound_control's result into +0xD4
+          const at = this.refC(obj, w);
+          const v = (w >>> 12) & 0x3f;
+          const target = v ? ram.r32(this.varC(obj, v)) : 0;
+          let op = (w >>> 20) & 0xf;
+          if (op === 0xf) op = 0x80000000;
+          if (w & 0x40000) op |= 0x40000000;
+          if (w & 0x80000) op |= 0x20000000;
+          ram.w32(obj + 0xd4, this.sound.control(target, op | 0, at, obj));
         }); break;
         case 0x43: callA(() => this.opCollision(obj, w)); break;
         case 0x47: { // call through a pointer (8003AB64)
@@ -2841,7 +2879,8 @@ export class GoolRuntime {
       }
       case 3: break; // FUN_800324A0 is empty in this build
       case 4: ram.w32(ram.r32(p) + 0x18, ram.r32(0x800608d0 | 0)); break; // the object's zone <- 800608D0
-      case 5: ram.w32(0x8005f300 | 0, 0xfd56); break; // FUN_80033DD0
+      case 5: ram.w16(SND.masterStep, -0x2aa); break; // FUN_80033DD0: the master volume fades out
+      case 6: this.sound.musicVariant(ram.r32(p)); break; // FUN_80033DE0: Aku Aku's tune on or off
       case 7: {
         // FUN_80019E5C: in each resident neighbour of the current zone, the objects not spawned from an entity get
         // event 0x1A00 and are killed (FUN_80019E28 / FUN_80019D30)

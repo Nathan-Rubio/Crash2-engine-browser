@@ -1,85 +1,99 @@
-// Sound without a browser: node test/sound.ts <extracted folder> [level hex ids...] [--wav <level>]
-// Per level: runs Crash for 20 seconds (walking, jumping and spinning now and then) with the sound code and the
-// software SPU in this process, and reports the music entry that plays, the sound effects started (and how many
-// had no sample), and the loudness of the mix. --wav writes the mix of that level to sound_<level>.wav.
+// Crash 2's sound without a browser, on every level:
+//   node test/sound.ts <extracted folder> [level hex ids...] [--wav <level> <file.wav>]
+// Starts each level as the pause test does, with the game's sound code (audio/gamesound.ts, inside the GOOL runtime)
+// sending its work to the software SPU and sequencer (audio/host.ts) in this process, and plays 20 seconds: Crash
+// walking, jumping and spinning now and then. Per level it reports the music loaded, the sound effects started (by
+// sample), and the loudness of the mix. Problems: a key-on for a sample the level did not send, a mix that is not a
+// number, no music by the end where the start zone names some (zone header +0x2A4), script faults. --wav writes that
+// level's mix to a file (game audio: keep it out of the repository).
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AudioHost, type AudioMessage } from "../src/audio/host.ts";
-import { Sound } from "../src/audio/sound.ts";
 import { SPU_RATE } from "../src/audio/spu.ts";
-import { Atmosphere } from "../src/atmosphere.ts";
-import { readExe } from "../src/exe.ts";
-import { goolMap, startPath, startZone } from "../src/nsd.ts";
-import { entryEid, entryName, loadNsf } from "../src/nsf.ts";
-import { computedTrig, Gool, PAD } from "../src/vm.ts";
+import { entryName, loadNsf, NULL_EID } from "../src/nsf.ts";
+import { levelId, spawns } from "../src/nsd.ts";
+import { GameCamera, readZones } from "../src/gamecamera.ts";
+import { Trig } from "../src/trig.ts";
+import { PAD, Player } from "../src/player.ts";
+import { knownFault } from "./known.ts";
 
 const args = process.argv.slice(2);
 const wavAt = args.indexOf("--wav");
-const wavLevel = wavAt >= 0 ? args.splice(wavAt, 2)[1].padStart(2, "0").toUpperCase() : null;
+const [wavLevel, wavFile] = wavAt >= 0 ? args.splice(wavAt, 3).slice(1) : [null, null];
 const [dir, ...wanted] = args;
-const files = new Map<string, string>();
+if (!dir) {
+  console.log("usage: node test/sound.ts <extracted folder> [level hex ids...] [--wav <level> <file.wav>]");
+  process.exit(2);
+}
+const exe = new Uint8Array(readFileSync(join(dir, "SCUS_941.54")));
+const trig = new Trig(exe);
+const files: string[] = [];
 const walk = (d: string) => {
   for (const e of readdirSync(d, { withFileTypes: true })) {
     if (e.isDirectory()) walk(join(d, e.name));
-    else files.set(e.name.toUpperCase(), join(d, e.name));
+    else if (/^S0+[0-9A-F]+\.NSF$/i.test(e.name)) files.push(join(d, e.name));
   }
 };
 walk(dir);
-const exe = files.get("SCUS_949.00");
-const tables = exe ? readExe(readFileSync(exe)) : null;
-const trig = tables ?? computedTrig();
-const ids = [...files.keys()]
-  .flatMap((n) => /^S0*([0-9A-F]+)\.NSF$/.exec(n)?.[1] ?? [])
-  .filter((id) => !wanted.length || wanted.includes(id.padStart(2, "0")));
+files.sort();
+
 const FRAMES = 600;
 const PER_FRAME = SPU_RATE / 30;
+let problems = 0, levels = 0, withMusic = 0, withEffects = 0;
+for (const f of files) {
+  const hex = /S0*([0-9A-F]+)\.NSF$/i.exec(f)![1].toUpperCase().padStart(2, "0");
+  if (wanted.length && !wanted.map((w) => w.toUpperCase().padStart(2, "0")).includes(hex)) continue;
+  const nsf = loadNsf(new Uint8Array(readFileSync(f)));
+  const nsd = new Uint8Array(readFileSync(f.replace(/NSF$/i, "NSD")));
+  const zones = readZones(nsf);
+  const spawn = spawns(nsd)[0];
+  let levelProblems = 0;
+  const bad = (what: string) => {
+    problems++;
+    if (levelProblems++ < 5) console.log(`PROBLEM ${hex}: ${what}`);
+  };
+  if (!spawn || !zones.has(spawn.zone)) continue;
+  const cam = new GameCamera(zones, trig, levelId(nsd));
+  if (!cam.start(spawn.zone, spawn.path)) continue;
 
-let withMusic = 0, withEffects = 0, total = 0;
-for (const id of ids.sort()) {
-  const name = `S${id.padStart(7, "0")}`;
-  const tag = id.padStart(2, "0");
-  const nsf = loadNsf(readFileSync(files.get(`${name}.NSF`)!));
-  const nsd = readFileSync(files.get(`${name}.NSD`)!);
-  const zones = [...nsf.entries.values()].filter((e) => e.type === 7).map((e) => e.eid);
-  const vm = new Gool(nsf, parseInt(id, 16), goolMap(nsd), zones, startZone(nsd), trig, startPath(nsd));
   const host = new AudioHost();
-  const music = new Set<string>();
-  const effects = new Map<string, number>();
-  let missing = 0;
   const samples = new Set<number>();
-  const sound = new Sound((m: AudioMessage) => {
+  const effects = new Map<string, number>();
+  let missing = 0, music = 0;
+  const post = (m: AudioMessage) => {
     if (m.t === "sample") samples.add(m.eid);
-    if (m.t === "music") music.add(entryName(vm.musicRef()));
+    if (m.t === "music") music++;
     if (m.t === "keyOn") {
       const n = entryName(m.eid);
       effects.set(n, (effects.get(n) ?? 0) + 1);
       if (!samples.has(m.eid)) missing++;
     }
     host.handle(m);
-  });
-  sound.start(nsf, parseInt(id, 16), vm);
-  vm.sound = sound;
-  const atmosphere = new Atmosphere(parseInt(id, 16), tables); // the storm levels' thunder
-  atmosphere.onThunder = (t) => sound.thunder(entryEid(t.name), t.pitch, t.delay, t.volume);
-  vm.spawnEntities();
-  const wav = tag === wavLevel ? new Float32Array(FRAMES * PER_FRAME * 2) : null;
+  };
+  const player = new Player(nsf, nsd, exe, cam, null, post);
+  const rt = player.runtime;
+  levels++;
+  const frame = (held = 0) => {
+    player.pauseCheck();
+    const runs = player.cameraFollows;
+    if (runs) cam.update(player.cameraTarget());
+    player.frame(held, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
+  };
+  const wav = hex === wavLevel?.toUpperCase().padStart(2, "0") ? new Float32Array(FRAMES * PER_FRAME * 2) : null;
   const left = new Float32Array(PER_FRAME), right = new Float32Array(PER_FRAME);
-  let sum = 0, peak = 0;
-  for (let f = 0; f < FRAMES; f++) {
-    const c = vm.crash();
-    const buttons = !c ? 0 : (f % 90 < 40 ? PAD.UP : 0) | (f % 45 === 10 ? PAD.CROSS : 0) | (f % 120 === 70 ? PAD.SQUARE : 0);
-    const eye = c ? [c.position[0], c.position[1] + 400, c.position[2] + 1000] : [0, 0, 0];
-    vm.tick(eye, 0, buttons);
-    if (!vm.paused) atmosphere.tick(vm.darkSource());
-    const status = host.render(left, right, PER_FRAME);
-    if (status) sound.status(status);
-    for (let i = 0; i < PER_FRAME; i++) {
-      sum += left[i] * left[i] + right[i] * right[i];
-      peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
-      if (wav) [wav[2 * (f * PER_FRAME + i)], wav[2 * (f * PER_FRAME + i) + 1]] = [left[i], right[i]];
+  let sum = 0, peak = 0, nan = false;
+  for (let i = 0; i < FRAMES; i++) {
+    const held = (i % 90 < 40 ? PAD.up : 0) | (i % 45 === 10 ? PAD.cross : 0) | (i % 120 === 70 ? PAD.square : 0);
+    frame(held);
+    host.render(left, right, PER_FRAME);
+    for (let k = 0; k < PER_FRAME; k++) {
+      if (Number.isNaN(left[k]) || Number.isNaN(right[k])) nan = true;
+      sum += left[k] * left[k] + right[k] * right[k];
+      peak = Math.max(peak, Math.abs(left[k]), Math.abs(right[k]));
+      if (wav) [wav[2 * (i * PER_FRAME + k)], wav[2 * (i * PER_FRAME + k) + 1]] = [left[k], right[k]];
     }
   }
-  if (wav) {
+  if (wav && wavFile) {
     const out = Buffer.alloc(44 + wav.length * 2);
     out.write("RIFF", 0);
     out.writeUInt32LE(36 + wav.length * 2, 4);
@@ -94,16 +108,23 @@ for (const id of ids.sort()) {
     out.write("data", 36);
     out.writeUInt32LE(wav.length * 2, 40);
     wav.forEach((v, i) => out.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), 44 + 2 * i));
-    writeFileSync(`sound_${tag}.wav`, out);
+    writeFileSync(wavFile, out);
   }
-  total++;
-  if (music.size) withMusic++;
-  if (effects.size) withEffects++;
+  const h = zones.get(spawn.zone)!.header;
+  const startMusic = new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(0x2a4, true);
+  if (missing) bad(`${missing} key-ons for samples the level did not send`);
+  if (nan) bad("the mix is not a number");
+  if (startMusic !== NULL_EID && !rt.sound.musicLoaded.length) bad(`no music, though the start zone names ${entryName(startMusic)}`);
+  for (const x of rt.faults.filter((x) => !knownFault(hex, x)).slice(0, 3)) bad(`fault: ${x}`);
+  if (rt.sound.musicLoaded.length) withMusic++;
+  if (rt.sound.started) withEffects++;
   const rms = Math.sqrt(sum / (2 * FRAMES * PER_FRAME));
-  const list = [...effects].sort((a, b) => b[1] - a[1]).map(([n, k]) => `${n}x${k}`).join(" ");
+  const list = [...effects].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, k]) => `${n}x${k}`).join(" ");
   console.log(
-    `${tag}: music ${[...music].join(" ") || "none"}, ${[...effects.values()].reduce((a, b) => a + b, 0)} effects` +
-      (missing ? ` (${missing} without a sample)` : "") + `, rms ${rms.toFixed(3)} peak ${peak.toFixed(2)}, faults ${vm.faults}: ${list}`,
+    `${hex}: music ${rt.sound.musicLoaded.map(entryName).join(" ") || "none"} (${music} loads), ` +
+      `${rt.sound.started} sounds started, ${[...effects.values()].reduce((a, b) => a + b, 0)} key-ons, ` +
+      `rms ${rms.toFixed(3)} peak ${peak.toFixed(2)}: ${list}`,
   );
 }
-console.log(`${withMusic}/${total} levels play music, ${withEffects}/${total} play sound effects`);
+console.log(`${levels} levels: ${withMusic} play music, ${withEffects} play sound effects, ${problems} problems`);
+if (problems) process.exitCode = 1;

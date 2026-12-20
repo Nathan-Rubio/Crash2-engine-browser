@@ -25,8 +25,8 @@ zone by `engine/test/entities.ts`; the developer page's Entries tab lists each l
 GOOL disassembler written (section "GOOL disassembler"; `engine/src/gool/disasm.ts`, listings by
 `engine/test/gooldis.ts`, the developer page's Scripts tab).
 GOOL runtime written (section "GOOL runtime"; `engine/src/gool/runtime.ts` and `r3000.ts`, run on every level by
-`engine/test/gool.ts`: 0 script faults). The world-dependent parts (physics, collision, sound, input, camera) are
-still stubs.
+`engine/test/gool.ts`: 0 script faults). The world-dependent parts (physics, collision, sound, input, camera) were
+stubs then; each is ported in its own section below.
 World geometry drawn (section "World geometry"; `engine/src/scenery.ts`, `worldmesh.ts`, `worldview.ts`, checked
 on every WGEO by `engine/test/scenery.ts`): the developer page's 3D view shows each level's worlds and sky domes,
 textured, with animated and distance-picked textures, from a free camera.
@@ -57,7 +57,8 @@ the points of its paths, Crash himself from the start path's list.
 The GOOL operations finished (section "GOOL operations finished"; `engine/src/gool/gte.ts`, `runtime.ts`,
 `collision.ts`): vector sub-ops 1 and 3-7, misc ops 1, 2, 9, 10, 13, the free page count, the spawn reclaim, game
 commands 3-5, 7, 10, 11, 20, 21, the world probes of opcode 0x43, opcode 0x48's camera messages and box stacking in
-entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6), the stream ops
+entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6: since ported,
+section "Sound"), the stream ops
 0x4A-0x4D (levels 02 and 3C only), misc 15 (FUN_8003670C).
 Deaths and checkpoints ported (section "Deaths and checkpoints"; `engine/src/gool/runtime.ts`, `gamecamera.ts`,
 `player.ts`, `worldview.ts`, checked on every level by `engine/test/death.ts`): the level start and checkpoint crates
@@ -88,6 +89,9 @@ objects at every level open (section "Level switches", Opening). Triangle (I on 
 crate and lives counters.
 GOOL g[0], the level ID, is set as the game does (section "The level ID, g[0]"): the intro (1C) plays its cutscenes
 and leaves Crash playing at home, X skips it to the warp room; the scripts' other level tests now run too (07, 09).
+Sound ported (2026-12-19; section "Sound"; `engine/src/audio/gamesound.ts`, `test/sound.ts`): the sound effects of
+opcodes 0x41 / 0x42 with the game's voice records, panning, fades and streamed (SDIO) samples, the zone music with its
+fades, Aku Aku's tune, the pause fade, on the Crash 1 software SPU and sequencer (`audio/spu.ts`, `music.ts`).
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -283,7 +287,7 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
      while paused (0x8000000); its children (subtypes 20, 21, 23, 18) draw the level name, Resume / Options / Warp
      Room and the crystal, gem and percentage panels. frame_end (8001645C) adds to g_gameTimer only when not paused
      and g_updateMask has 0x1000; the engine used to add every frame.
-     Ported as `GoolRuntime.pauseCheck` (8005F18C, the sound's, is not kept), run by the page before the level
+     Ported as `GoolRuntime.pauseCheck` (it also sets 8005F18C, read by sound_update), run by the page before the level
      switch; the camera and the world's animated textures stand while paused. Checked by `test/pause.ts` on every
      level with Crash: 32 pause and unpause (Crash and g_gameTimer stand, the clock is put back); the intro (1C)
      refuses (8006CC98 = 0) and the warp room has no g_player in that test. In the browser (0A): the screen shows,
@@ -537,7 +541,8 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 return handler runs, as at 8003AADC.
 
 **Not ported yet (kept to their stack effects; the test counts each call):** the analog stick and demo playback in pad_update 800158E0,
-sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0), the stream ops 0x4A-0x4D
+sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0: since ported, section
+"Sound"), the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
 warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
 disc). See "GOOL operations finished" and "Deaths and checkpoints" for the rest.
@@ -1666,6 +1671,77 @@ the title (3C: the Sony, Universal and Naughty Dog screens, NEW GAME / LOAD GAME
 (02: LOAD GAME, the four slots, CANCEL, the boxes; its "ICON 1-4" boxes are the TPAG's own placeholders, which the
 game would overwrite with each save's icon from the card), the intro's ONE YEAR LATER (1C) and the wumpa fruit (1A).
 Not compared with the real game; the faint lighter rectangle around the Universal logo sprite (3C) is not explained.
+
+## Sound (2026-12-19; Ghidra headless; `engine/src/audio/gamesound.ts`, run on every level by `engine/test/sound.ts`)
+
+Crash 2 keeps Crash 1's libsnd setup (a VAB per level, SEP sequences, the SPU's 24 voices) but has its own sound effect
+code, rewritten around 0x50-byte voice records. The engine plays it on Crash 1's software SPU and sequencer
+(`audio/spu.ts`, `music.ts`, `host.ts`, `worklet.ts`, unchanged); `gamesound.ts` is the game's side, run inside the GOOL
+runtime even with no browser audio (the Node tests), so the handles and "is it playing" answers the scripts read are the
+same everywhere.
+
+**Entries** (checked on every level, 0 mismatches):
+- ADIO (type 12): one item of PS-ADPCM (the first 16-byte block zero), kept in SPU memory while the level is open.
+  Handlers: slot 0 sound_system_init 800324A8, slot 4 close 80032588.
+- SDIO (type 20): one 64304-byte item, one per chunk of type 5 (99 in level 02, 12 in 1C); no handlers, the game streams
+  them into SPU memory before the key-on (voice flags 0x7000: 1 waiting for the entry, 2 for its page, 3 ready). Here every
+  entry is in memory, so a streamed sound starts at the next sound_update (latency not emulated).
+- MIDI (type 13): item 0 = [u32 sequence count, the EID of the entry whose item 1 is the VH, 7 INST EIDs]; item 2 the SEP.
+  The second sequence (1806 bytes, the same in every level) is Aku Aku's tune. Handlers: slot 0 music_init 80033D10, slot
+  4 close 80034394.
+- INST: item 0 = [u32 index, size], item 1 a part of the VAB body; the VH's body size equals the parts' total.
+- Zone header +0x2A4: the zone's MIDI EID (the null EID in some 1C and 3B zones).
+
+**Voice records** at 8005F4EC + 0x50 n (n from 8005F304, the first effect voice: 0x12 in levels 2, 5-9, 0x10, 0x12,
+0x19, 0x1A, 0x20, 0x26; 0xC in 0xF; 0x11 in 0x17, 0x18, 0x1B; else 0x10; the voices below are the music's), template at
+8005FC80 (FUN_800323AC resets it). +0 handle, +4 flags (1 stop, 2 stop when the fades end, 4 the next value is a fade
+target, 8 playing, 0x10 delayed, 0x40 / 0x80 volume / pitch fades, 0x200 follow the object, 0x400 / 0x800 voice modes,
+0x7000 stream state, 0x8000 waiting, bits 16-21 the voice), +8 object, +0xC sample, +0x10 the sample to play next,
++0x14 page, +0x18 times to play, +0x19 priority, +0x1A volume (s16), +0x1C delay, +0x1E pitch (0x1000 = 44100 Hz),
++0x20 the place in camera space, +0x2C in the world, +0x38 / +0x3A fade targets, +0x3C / +0x40 volume fade frames and
+step, +0x44 / +0x48 the pitch's.
+
+**sound_play 80032B7C** (opcode 0x41; handle to obj+0x12C): 0 when the effects option (8006CBF8) is 0, or when neither
+g_updateMask has 0x1000 nor the object has state flag 0x100000 (it runs through a pause). The voice picker 800328D4 takes
+a free voice, else the quietest of the lowest priority (none if that is above the new sound's); the sample lookup FUN_80032A98 (−14: not in the level, play returns −1). Volume
+× 8005F2E8 >> 14; objects drawn on screen (obj+0x120 byte 6 or 7) are not panned; pitch × 8006CD2C >> 12 (0x1000, set
+at boot by 80015770; 0x1016 on some consoles). Key-on unless flags & 0x8010; handles count from 8005F2E0.
+
+**sound_control 80032F18** (opcode 0x42; switch table 80010590): target 0 the template, −1 every sound of the object,
+else a handle (−1 back when it is gone: scripts test this). Ops 0 volume, 1 pitch, 2 world place (turned into camera
+space over the operand), 3 camera-space place, 4 times to play, 5 object, 6 fade frames (8005F244), 7 delay, 8 / 9
+follow on / off, 10 / 11 voice modes, 12 priority, 13 the next sample (no operand: is there one), 14 with 0x100: has it
+started; op bit 31 stop, 30 stop when the fades end, 29 fade to the value.
+
+**Release** FUN_80032808 (an object removed, from FUN_80019BBC): fade frames 60, control(handle, stop after the fades,
+volume 0), then object 0 and priority 0.
+
+**Panning** 8003264C: the camera-space place (FUN_8001EC2C(p, out, 1): matrix 800607D4 and position 8006083C, copies of
+80060774 and g_cameraPos but in zones with flag 0x1000; out x<<8, −y<<8, z<<8); x = p.x/32, z = (p.z − 0x4B000)/32,
+d = (x² + z²) >> 13 (64-bit, FUN_8003BEA8). Full volume below d = 0x8000; else c = cos(atan2(z, x)), v = vol × 0x8000 / d,
+left (v + v(0x1000 − c)) >> 11, right (v + v(c + 0x1000)) >> 11, each at most vol. Mono (8006CBF4) skips the split.
+
+**sound_update 800334A0** (frame_end, 80016790): the options' volume changes; music_update (zone header +0x2A4); the master
+fade (8005F2FC level, 8005F300 step, s16; SsSetMVol(level >> 7)); main_loop's pause signal 8005F18C (1: step −0x222, and
+Aku Aku's tune pauses if it plays; −1: step +0x667, replay); then each voice: delay, repeats, the next sample, fades,
+following its object, stopping (FUN_80033448). The SPU key status (SpuGetAllKeysStatus) is worked out from the sample
+lengths: a voice ends once it has played to its end block (1470 samples × pitch a frame).
+
+**Music**: camera_set_path's FUN_80020998 calls FUN_80034238 when the zone changed (unless the path's flags have 4):
+state 0 → 1. music_update 80034254: 1 load, 2 loading, 3 playing, 4 fading out (decrescendo, 30 ticks) before the next
+zone's music. music_load 80033EE0 waits 3 frames, opens the VAB once per level (the first music's), opens the SEP and
+plays sequence 0; later music fades in (crescendo, 30 ticks). SsSetTickMode(1): 60 ticks a second. FUN_800343CC sets a
+sequence's volume (sequence 1, Aku Aku's, at 8005F308). Game command 6 (FUN_80033DE0, the word at the operand): Aku Aku's
+tune on (the level's sequence pauses, sequence 1 plays at full volume) or off (sequence 1 stops, sequence 0 replays).
+Command 5 (FUN_80033DD0): 8005F300 = −0x2AA, the master fading out. Reverb is never turned on (no write sets the SPU
+control register's reverb bit); FUN_80031578 is the random number (seed 8005F224 × 0x41C64E6D + 0x3039).
+
+**Checked:** `test/sound.ts` plays 20 seconds of each level (Crash walking, jumping, spinning): 36 of 38 load their music
+(1C and 3B start in zones with none), all play sound effects, no key-on without its sample, 0 problems. The other tests'
+counts are unchanged but one: 0F draws 56 fewer sprites in 300 frames, as LighC's lightning asks sound_control 13 whether
+its thunder still plays and now hears −1 when it ended. In the browser (0A) the music plays, the pause fades it to
+silence and unpausing brings it back. Command 6 checked by calling it in Node on 0A. Not compared with the real game:
+how it sounds, the panning against hardware, the streamed sounds' delay.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 

@@ -138,6 +138,8 @@ export interface CameraPlayerSink {
   broadcast(event: number): void;
   /** g_player + 0x18 = the zone (follow mode 7, FUN_80022E74). */
   setZone(zoneEid: number): void;
+  /** FUN_80034238: the level's music may start (state 0 → 1). */
+  musicStart?(): void;
 }
 
 /**
@@ -412,7 +414,9 @@ export class GameCamera {
       this.progress = prog;
       this.last = last;
       this.mode = mode;
-      // (changed & 1: FUN_80020998 zone visuals; the far colour is read in camera_setup_matrices)
+      // changed & 1: FUN_80020998, the zone's visuals (the far colour is read in camera_setup_matrices), and unless
+      // the flags have 4 the music may start (FUN_80034238)
+      if (changed & 1 && !(flags & 4)) this.player?.musicStart?.();
       if (mode !== oldMode) {
         // FUN_800221DC: a mode change blends the rotation over 0x155 ticks (FUN_80023154)
         this.autoDir = 0;

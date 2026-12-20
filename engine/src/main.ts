@@ -171,7 +171,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string 
       else status.textContent = `The game asks for level ${hex(id)} (${from}), which is not among the files given.`;
     };
     // for checks from the browser console during development
-    if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view });
+    if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view, audio });
   }
   const pages = [...nsf.textures.values()];
   const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
@@ -195,8 +195,10 @@ function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string 
     if (!camera.start(spawn.zone, spawn.path)) camera = null;
   }
   let player: Player | null = null;
+  // the level's sound starts with its runtime (nsf_open); without one, the last level's stops
+  audio.post({ t: "reset" });
   if (camera && program) {
-    player = new Player(nsf, nsd, program, camera, carry);
+    player = new Player(nsf, nsd, program, camera, carry, audio.post);
     if (!player.alive) player = null;
   }
   view.load({ worlds, pages, start, camera, player, layers });
