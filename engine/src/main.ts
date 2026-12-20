@@ -5,12 +5,12 @@ import { GameCamera, readZones } from "./gamecamera.ts";
 import { Player } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { Trig } from "./trig.ts";
-import { CardDriver } from "./memcard.ts";
+import { CardPort } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
 import { entryCount, entryTable, findEntry, goolMap, headerWord3, levelEid, levelId, spawns } from "./nsd.ts";
 import { entryName, loadNsf, NULL_EID, TYPES, type Nsf } from "./nsf.ts";
 import { decodeScenery, type Scenery } from "./scenery.ts";
-import { downloadCard, insertCard, storedCard } from "./session.ts";
+import { CRASH2_CARD_KEY, downloadCard, insertCard, storedCard } from "./session.ts";
 import { pagePreview } from "./texture.ts";
 import { buildWorldMesh } from "./worldmesh.ts";
 import { WorldView, type CameraMode } from "./worldview.ts";
@@ -45,7 +45,8 @@ let program: Uint8Array | null = null;
 /** Sound effects and music; the browser lets them start at the first click or key press. */
 const audio = new AudioOutput();
 
-const memoryCard = new CardDriver(storedCard());
+/** Memory card slot 1, kept in the browser's storage (its own, apart from the Crash 1 engine's card). */
+const memoryCard = new CardPort(storedCard(CRASH2_CARD_KEY));
 
 const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const bytes = async (f: File) => new Uint8Array(await f.arrayBuffer());
@@ -198,7 +199,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string 
   // the level's sound starts with its runtime (nsf_open); without one, the last level's stops
   audio.post({ t: "reset" });
   if (camera && program) {
-    player = new Player(nsf, nsd, program, camera, carry, audio.post);
+    player = new Player(nsf, nsd, program, camera, carry, audio.post, memoryCard);
     if (!player.alive) player = null;
   }
   view.load({ worlds, pages, start, camera, player, layers });
@@ -311,14 +312,14 @@ $<HTMLInputElement>("cardFile").addEventListener("change", async (e) => {
   if (!file) return;
   const data = await bytes(file);
   input.value = "";
-  const problem = insertCard(memoryCard, data);
+  const problem = insertCard(memoryCard, data, CRASH2_CARD_KEY);
   if (problem) {
     status.textContent = `${file.name} is ${problem}.`;
     return;
   }
   const image = memoryCard.card;
-  const saves = image.files().filter((f) => f.name.startsWith("BASCUS-94900")).length;
-  status.textContent = `Memory card: ${file.name} is in slot 1 (${image.files().length} files, ${saves} Crash Bandicoot saves).`;
+  const saves = image.files().filter((f) => f.name.startsWith("BASCUS-94154")).length;
+  status.textContent = `Memory card: ${file.name} is in slot 1 (${image.files().length} files, ${saves} Crash Bandicoot 2 saves).`;
 });
 $("cardSave").addEventListener("click", () => downloadCard(memoryCard, "nsf-engine-card.mcd"));
 

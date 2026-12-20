@@ -16,6 +16,8 @@ import { R3000, R, NativeFault } from "./r3000.ts";
 import { cameraMatrix, cameraRelative, gteRotate, gteRtps, screenSetup } from "./gte.ts";
 import { GameSound, SND } from "../audio/gamesound.ts";
 import type { AudioMessage } from "../audio/host.ts";
+import { CardPort } from "../memcard.ts";
+import { CardManager } from "./cardmanager.ts";
 
 // ---- addresses in SCUS_941.54 ----
 const EXE_BASE = 0x80010000 | 0;
@@ -168,6 +170,8 @@ export class GoolRuntime {
   checkpointCamera: CheckpointCamera | null = null;
   /** The level's sound (audio/gamesound.ts): sound effects and music. */
   readonly sound: GameSound;
+  /** The memory card manager (gool/cardmanager.ts): the game makes it in the warp room (level 2) only. */
+  readonly card: CardManager;
   readonly nsf: Nsf;
   private cstack = C_STACK_TOP;
   // the interpreter's registers (gool_interpret 8003A014): s0 object, s1 flags, s2 result, s3/s4 constants, s5 pc,
@@ -181,7 +185,7 @@ export class GoolRuntime {
    * left (a level switch: the program's globals stay as they were, the level's own memory is new).
    */
   constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, carry?: LevelCarry,
-    audio: ((m: AudioMessage) => void) | null = null) {
+    audio: ((m: AudioMessage) => void) | null = null, cardPort: CardPort | null = null) {
     this.nsf = nsf;
     this.ram = new Ram(nsf, HEAP_START);
     const ram = this.ram;
@@ -208,6 +212,10 @@ export class GoolRuntime {
     ram.w32(G.pageCount2, 0x25);
     for (let i = 0; i < 0x25; i++) ram.w16(G.pageCount2 + 4 + 0x2c * i + 4, 1);
     this.initObjects();
+    // nsf_open's FUN_800161F8: the memory card manager in the warp room (FUN_80036368); without a card port from the
+    // page, slot 1 is empty
+    this.card = new CardManager(ram, nsf, cardPort ?? new CardPort(null));
+    if (ram.r32(header + 8) === 2) this.card.create();
     // the ADIO and MIDI entry types' handler slot 0 (sound_system_init 800324A8, music_init 80033D10)
     this.sound = new GameSound(this, ram.r32(header + 8), audio);
     // zdat_level_start (8001F9C4): g_updateMask and g_updateMaskNext 0x0C01FFFF; then level_preload_common_gool's
@@ -724,6 +732,8 @@ export class GoolRuntime {
     ram.w32(G.paused, 0);
     ram.w32(0x8005f3b8 | 0, 0);
     if (level === 2 || (level - 0x3b) >>> 0 < 2) ram.w32(0x8006cb98 | 0, ram.r32(0x8006cbb4 | 0));
+    // nsf_close's FUN_800162FC: the warp room's card manager goes (FUN_800363D0), keeping the new-card flag
+    if (ram.r32(G.levelId) === 2) this.card.free();
     return { memory: ram.bytes(KEEP_START, KEEP_END - KEEP_START).slice(), reload };
   }
 
@@ -1357,6 +1367,9 @@ export class GoolRuntime {
     }
     // sound_update (800334A0), after the fade and the screen's backdrop
     this.sound.update();
+    // the memory card manager's step (FUN_800345C8) while g_updateMask has 0x200000 (CardC sets it); the game also
+    // adds 0x22 to g_vsyncTicks then, which nothing here reads
+    if (mask & 0x200000) this.card.update();
     ram.w32(G.updateMask, ram.r32(G.updateMaskNext));
   }
   /** A script fault stops that object (the player stops updating; others are removed) and is recorded. */
@@ -2479,9 +2492,8 @@ export class GoolRuntime {
         this.solids.pop();
         break;
       }
-      case 15:
-        this.count(`misc 15 kind ${(w >>> 15) & 0x1f} (FUN_8003670C)`);
-        ram.w32(obj + 0xd4, 0);
+      case 15: // the memory card commands (FUN_8003670C) with the operand's value; the result in obj+0xD4
+        ram.w32(obj + 0xd4, this.card.command((w >>> 15) & 0x1f, ram.r32(p)));
         break;
     }
   }

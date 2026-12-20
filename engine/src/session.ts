@@ -94,27 +94,38 @@ export function startLevel(
  * between visits. The driver lives as long as the page, like the game's, which allocates it at boot.
  */
 const CARD_KEY = "nsf-engine.memcard";
+/**
+ * Crash 2's pages keep their own card: the Crash 1 engine's pages (same site, same storage) keep theirs under
+ * CARD_KEY, and a Crash 2 save should never touch it.
+ */
+export const CRASH2_CARD_KEY = "crash2-engine.memcard";
 
-export function storedCard(): CardImage {
+/** A card slot the pages can put an image in and save from (Crash 1's CardDriver, Crash 2's CardPort). */
+export interface CardSlot {
+  card: CardImage;
+  insert(card: CardImage): void;
+}
+
+export function storedCard(key = CARD_KEY): CardImage {
   try {
-    const text = localStorage.getItem(CARD_KEY);
+    const text = localStorage.getItem(key);
     if (text) {
       const raw = atob(text);
-      if (raw.length === CARD_SIZE) return keepCard(new CardImage(Uint8Array.from(raw, (c) => c.charCodeAt(0))));
+      if (raw.length === CARD_SIZE) return keepCard(new CardImage(Uint8Array.from(raw, (c) => c.charCodeAt(0))), key);
     }
   } catch {
     // no storage (private window) or a broken entry: start with a blank card
   }
-  return keepCard(new CardImage());
+  return keepCard(new CardImage(), key);
 }
 
 /** Saves the card to the browser's storage whenever it changes. */
-export function keepCard(image: CardImage): CardImage {
+export function keepCard(image: CardImage, key = CARD_KEY): CardImage {
   image.onChange = () => {
     let raw = "";
     for (let i = 0; i < image.data.length; i += 0x8000) raw += String.fromCharCode(...image.data.subarray(i, i + 0x8000));
     try {
-      localStorage.setItem(CARD_KEY, btoa(raw));
+      localStorage.setItem(key, btoa(raw));
     } catch {
       // storage full or unavailable: the card lasts until the page closes
     }
@@ -123,16 +134,16 @@ export function keepCard(image: CardImage): CardImage {
 }
 
 /** Puts a card image file in slot 1; an error message if it is not one. */
-export function insertCard(card: CardDriver, data: Uint8Array): string | null {
+export function insertCard(card: CardSlot, data: Uint8Array, key = CARD_KEY): string | null {
   if (data.length !== CARD_SIZE) return `not a memory card image: a raw PS1 card is ${CARD_SIZE} bytes (DuckStation's .mcd, .mcr)`;
-  const image = keepCard(new CardImage(data));
+  const image = keepCard(new CardImage(data), key);
   image.onChange?.();
   card.insert(image);
   return null;
 }
 
 /** Downloads the card in slot 1 as a file. */
-export function downloadCard(card: CardDriver, name: string): void {
+export function downloadCard(card: CardSlot, name: string): void {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([card.card.data.slice()], { type: "application/octet-stream" }));
   link.download = name;

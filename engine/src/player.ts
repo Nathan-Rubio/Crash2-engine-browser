@@ -10,6 +10,7 @@ import { G, GoolRuntime, type LevelCarry } from "./gool/runtime.ts";
 import { SpawnQueue } from "./gool/spawnqueue.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import type { AudioMessage } from "./audio/host.ts";
+import type { CardPort } from "./memcard.ts";
 import { objectDraws, type ObjectDraw } from "./objmesh.ts";
 
 /** The pad's held-word bits (pad_update 800158E0). */
@@ -32,15 +33,18 @@ export class Player {
   private readonly carry: LevelCarry | null;
   /** Where the level's sound goes (the page's audio output); null: silent. */
   private readonly audio: ((m: AudioMessage) => void) | null;
+  /** Memory card slot 1 (the page's); null: no card. */
+  private readonly card: CardPort | null;
 
   constructor(nsf: Nsf, nsd: Uint8Array, exe: Uint8Array, camera: GameCamera | null = null, carry: LevelCarry | null = null,
-    audio: ((m: AudioMessage) => void) | null = null) {
+    audio: ((m: AudioMessage) => void) | null = null, card: CardPort | null = null) {
     this.nsf = nsf;
     this.nsd = nsd;
     this.exe = exe;
     this.camera = camera;
     this.carry = carry;
     this.audio = audio;
+    this.card = card;
     this.restart();
   }
 
@@ -56,7 +60,7 @@ export class Player {
    * without a camera his zone's and its neighbours' entities.
    */
   restart(): void {
-    const rt = new GoolRuntime(this.nsf, this.nsd, this.exe, this.carry ?? undefined, this.audio);
+    const rt = new GoolRuntime(this.nsf, this.nsd, this.exe, this.carry ?? undefined, this.audio, this.card);
     const ram = rt.ram;
     this.rt = rt;
     this.queue = new SpawnQueue(rt);

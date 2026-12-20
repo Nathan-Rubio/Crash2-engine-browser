@@ -59,7 +59,7 @@ The GOOL operations finished (section "GOOL operations finished"; `engine/src/go
 commands 3-5, 7, 10, 11, 20, 21, the world probes of opcode 0x43, opcode 0x48's camera messages and box stacking in
 entity_spawn. Left for their own areas: sound (ops 0x41 / 0x42, the voice release in kill, command 6: since ported,
 section "Sound"), the stream ops
-0x4A-0x4D (levels 02 and 3C only), misc 15 (FUN_8003670C).
+0x4A-0x4D (levels 02 and 3C only), misc 15 (FUN_8003670C: since ported, section "Memory card").
 Deaths and checkpoints ported (section "Deaths and checkpoints"; `engine/src/gool/runtime.ts`, `gamecamera.ts`,
 `player.ts`, `worldview.ts`, checked on every level by `engine/test/death.ts`): the level start and checkpoint crates
 save record 0, Crash's deaths fade the screen out, restore the record (he is back at the crate or the start, the camera
@@ -71,9 +71,11 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the warp
-room's memory card menu (CardC: its choices call memory card code not ported; X reloads level 2, which opens the menu
-again).
+Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C); the stream opcodes 0x4A-0x4D (the
+warp room's slot pictures, the VIDO entries).
+The memory card ported (2026-12-20; section "Memory card"; `engine/src/gool/cardmanager.ts`, `memcard.ts` CardPort):
+the warp room's menu checks the card, formats it, lists, saves and loads games. Crash 2's pages keep their card in
+the browser under "crash2-engine.memcard", apart from Crash 1's "nsf-engine.memcard".
 The pause ported (2026-12-19; `runtime.ts` pauseCheck, section "Game loop", main_loop step "Pause"; `test/pause.ts`):
 Start (Enter on the developer page) opens the pause screen in every level but the intro's cutscenes.
 The warp room start is ported (zdat_level_start's spawn record choice, "Zones and the game camera"): Crash used to start
@@ -544,7 +546,7 @@ return handler runs, as at 8003AADC.
 sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0: since ported, section
 "Sound"), the stream ops 0x4A-0x4D
 (gool_op_stream_*? 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
-warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
+warp room (02) and title (3C) scripts use them), misc 15 (FUN_8003670C: since ported, section "Memory card"), opcode 0x43 sub-ops 0, 2, 4, 5 (not on the
 disc). See "GOOL operations finished" and "Deaths and checkpoints" for the rest.
 
 **Assumptions to check against the real game:**
@@ -1130,10 +1132,10 @@ calls at each start:
 
 Loading level 02 directly (all globals 0, as the developer page does) gives level 0 → record 4: zone 0__2Z, path 1,
 (745, 0, −2062), the save pad. Record 0 (0, 1100, −5200) is outside zone 0__2Z's box (z −4800..4800), so starting there
-had no floor. On the pad the hologram (CHeOC state 5) opens the memory card menu (CardC, which waits for X or Start;
-its text is not drawn yet, its gem and crystal icons are) and Crash waits in state 32 for event 21; X there closes it,
-Crash is free (state 1), and the menu asks for level 2 again (g_nextLevelId = 2, a fade to black: level changes are
-not ported).
+had no floor. On the pad the hologram (CHeOC state 5, once Crash has stood still on it for v38 = 0x1200 or 0x3900, by v70) opens
+the memory card menu (CardC sub 1) and Crash waits in state 32 for event 21; closing the menu sends CHeOC to state 6,
+which frees Crash (state 1). Section "Memory card" has the menu's paths. A level opened onto the pad (the developer
+page, a loaded game) opens the menu again by the same script.
 
 **camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
 camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the message queue (8002609C: 0 gates,
@@ -1413,7 +1415,7 @@ or the polygon drawn before; the engine keeps the vertex colour, as it does not 
 (× 16) when s ≥ 4096, else DPCS from B toward A by 4096 − s (the IR registers), and the colour = vertex colour × light
 (DCPL with IR0 = 0: c·L >> 12, L = light byte × 16). In the intro (1C, zone Ib_sZ, flags 0x500) IntOC sets 8006CC48 and
 raises g[50] and g[51] together from frame 294 on: Cortex's cave fades in lit from it. In the warp room (02) 0x100 is
-on in parts of 0__2Z, 10_2Z, 30_2Z, 40_2Z, not reached while its memory card menu is not ported.
+on in parts of 0__2Z, 10_2Z, 30_2Z, 40_2Z (not looked at yet).
 
 Engine: `GameCamera.renderSettings` does the property part each frame (the last renderer flag set wins; 0x1B8 and
 0x1DE values persist like the game's globals), `Player.renderGlobals` reads g[136], g[137], g[149], and the world
@@ -1784,6 +1786,60 @@ counts are unchanged but one: 0F draws 56 fewer sprites in 300 frames, as LighC'
 its thunder still plays and now hears −1 when it ended. In the browser (0A) the music plays, the pause fades it to
 silence and unpausing brings it back. Command 6 checked by calling it in Node on 0A. Not compared with the real game:
 how it sounds, the panning against hardware, the streamed sounds' delay.
+
+## Memory card (2026-12-20; Ghidra headless; `engine/src/gool/cardmanager.ts`, `memcard.ts` CardPort)
+
+Crash 2 keeps one card manager struct, 0x11F4 bytes, pointed to by 8005F264 (gp+232). Only the warp room has one:
+nsf_open's graphics setup FUN_800161F8 calls FUN_80036368 when the level is 2 (allocate, g[94] 8006CCE8 = struct +
+0x6F4, flags |= 0x10 "new card" from 8005F268, reset(4), clear the game slots), and the close FUN_800162FC calls
+FUN_800363D0 (8005F268 = (flags >> 4) & 1, pointer = 0). The first 0x6F4 bytes are laid out like Crash 1's card driver:
++0 state, +4 flags, +8 slot count, +0xC target, +0x10 time limit, +0x14 tries, +0x18 probe, +0x1C directory retries,
++0x20 directory size, +0x24 next file, +0x28 slot records (0x4C bytes each), +0x49C the directory (0x28-byte entries,
+a 20-byte name). +0x6F4: four game slots of 0x2A4 bytes ({+4 1 when empty, +0xC the name "EMPTY", +0x20 99, +0x2C 5,
++0x58 / +0x5C 0xFF, +0x60 0x200 bytes of progress copied from 80069718}); slot 0's +0x24 keeps a checksum (0x12345678 +
+the sum of the 0x2A4 words, +0x718 taken as 0) and +0x260 a random key; FUN_80036A84 ("encrypt") is empty.
+
+Each frame frame_end runs FUN_800345C8 after sound_update while g_updateMask has 0x200000 (CardC's state 0 sets it in
+g[4]). It steps the state: 0 idle FUN_800346E8 (polls the card, a swap sets 0x10), 1 FUN_80034898 (reads the
+directory), 3 FUN_800359F0 (format), 4 FUN_80034810, 5 FUN_80034BB8 (reads one file a frame; only the last game file
+counts: its 22 frames go into +0x6F4 and FUN_800369F4 checks them), 6-8 FUN_80035444 (save). Then g[59] (8006CC5C) =
+flags and g[61] (8006CC64) = slot count. Flags: 1 busy, 2 failed, 4 no card, 8 unformatted, 0x10 new card, 0x20 kept
+by reset, 0x40 full with no game file (FUN_80035E7C), 0x80 the game's file was damaged. Helpers: FUN_80036084 set /
+FUN_800360AC clear, FUN_800360CC set state (0 clears busy, others set it; 0, 1, 4 set the probe), FUN_80035A7C timer,
+FUN_80035A94 timed out (limit <= tries++), FUN_80036324 reset(x), FUN_80035FD8 read directory, FUN_80035D48 sorts the
+game's files last by name, FUN_80036850 writes the slot names into strings 0-3 of the text record g[80] (8006CCB0)
+through FUN_800175D8 (characters below 0x20 → space, { → (, } → ), ~ → {, % → }, & → _, padded with spaces). The waits
+on the card's events (FUN_80035AB8, FUN_80035BB8) draw rand(999) (FUN_80031578, seed 8005F224 = seed·0x41C64E6D +
+12345) each time they poll.
+
+GOOL misc 15 calls FUN_8003670C(kind, value) and keeps the result in obj+0xD4: 2 clear 0x80; 3 save (needs flags &
+0xD = 0, else flag 2; target the game's slot or the slot count; state 6, timer 0x20); 5 format (from state 0 only);
+7 / 8 card / no-card checks; 10 reset((flags & 0x10) | 4), 1 with no manager; 12 write sector 0 as FF FF and zeros
+(unformats; only CardC state 8); 13 progress → slot p, then the names; 14 slot p → progress and its name → 8005C500,
+g[23] (8006CBCC) = 8005C500; 15 clear slot p, then the names; 16 slot p's name → 8005C500; 17 8005C500 → slot p's
+name, then the names; 18 compares the two names; anything else 1.
+
+The save file is "BASCUS-94154" + %02d (the last game file's number + 1, at most 99) + %06d (rand(999999), kept at
+8005F31C): a title frame ("SC", 0x13 (three icon frames), 1 save block, "Crash Bandicoot 2" in Shift-JIS, palette at +0x60), three icon
+frames from the sprite record g[81] (8006CCB4, frames 0, 0, 1, through FUN_800176DC mode 2 and FUN_80017380), then the
+22 frames from +0x6F4. 8005F314 / 8005F318 mark created / writing; FUN_80034AC4 handles a failed save.
+
+CardC (level 02): state 1 calls kind 10, waits 4 frames and picks by g[59]: 2 → state 2, 4 → state 4 (no card), 8 →
+state 5 (unformatted; state 6 asks, the cursor on "no" 503, its pad ignored for 60 frames; "yes" 502 → state 7,
+format), 1 → state 9 (busy, waits), else state 14 (the four slots and CANCEL). A slot → state 11 (LOAD GAME / SAVE
+GAME / DELETE GAME / EXIT, only SAVE and EXIT for an empty slot); SAVE → 12 → 15, the name screen: the typed name is
+kept four characters to a word in v77-v81 and drawn with %s; DONE (v66 = 7) → state 10, which saves. LOAD reopens
+level 02 with the slot's progress. The slot boxes' "ICON 1-4" are placeholders: CardC opens a stream per slot (opcode
+0x4A) and draws it (0x4D → FUN_80027600 → FUN_800176DC mode 1, a VRAM upload) from the level's VIDO entries; the
+stream opcodes are not ported, so the placeholders show.
+
+Engine: `CardManager` keeps the struct in the runtime's RAM and runs the same states; `CardPort` stands for the card
+slot (results 2 frames after a request with a card in it, TIMEOUT after 8 without, NEWCARD after a swap). The text
+draw's %s now reads the string its argument points at (`sprites.ts`), which the name screen needs. Checked in Node
+(`test/_probe`, removed) and in the browser: no card (state 4, X closes it, Crash free), an unformatted card (format,
+then the empty slot list), a blank card (the slot list, the name screen, a save "TEST", read back after a page reload
+and loaded: level 02 reopens with no switch loop). Not checked: DELETE GAME, a full card, a damaged save, a card
+pulled out mid-save, the real game in DuckStation, and the save file read by another emulator.
 
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 

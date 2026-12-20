@@ -93,6 +93,12 @@ export class CardImage {
     return true;
   }
 
+  /** write_card_sector: 128 bytes over frame `n` of the card (sector 0 is the "MC" header). */
+  writeSector(n: number, bytes: Uint8Array): void {
+    this.data.set(bytes.subarray(0, FRAME), n * FRAME);
+    this.changed();
+  }
+
   /** FileDelete: the file's directory frames are marked deleted (0xA1-0xA3), which frees the blocks. */
   remove(name: string): boolean {
     const blocks = this.chain(name);
@@ -155,6 +161,58 @@ export class CardImage {
     this.data[o + 1] = (v >> 8) & 255;
   }
 }
+
+/**
+ * Memory card slot 1 as Crash 2's card code reaches it through the BIOS: the card image, whether a card is in, and the
+ * asynchronous operation in progress (card_info, _card_async_load_directory), whose software event comes a couple of
+ * frames later, or a timeout after 8 with no card. Synchronous operations (_card_load, sector reads and writes, the
+ * file calls) answer at once. It lasts as long as the page, like the console's slot; Crash 2's card manager
+ * (gool/cardmanager.ts) is the game's and lives in the warp room only.
+ */
+export class CardPort {
+  card: CardImage;
+  /** False: no card in slot 1. */
+  present: boolean;
+  private swapped = false;
+  private pending: { left: number; result: number } | null = null;
+
+  constructor(card: CardImage | null) {
+    this.card = card ?? new CardImage();
+    this.present = card !== null;
+  }
+
+  /** Puts another card in (an imported image): the next card_info reports a new card. */
+  insert(card: CardImage): void {
+    this.card = card;
+    this.present = true;
+    this.swapped = true;
+  }
+
+  /** Starts card_info or the directory read. */
+  start(): void {
+    this.pending = { left: this.present ? 2 : 8, result: this.present ? CARD_IOE : CARD_TIMEOUT };
+  }
+
+  /** The operation's software event once it is done (a new card after a swap), CARD_NONE before. */
+  poll(): number {
+    if (!this.pending || --this.pending.left > 0) return CARD_NONE;
+    let r = this.pending.result;
+    this.pending = null;
+    if (r === CARD_IOE && this.swapped) {
+      this.swapped = false;
+      r = CARD_NEWCARD;
+    }
+    return r;
+  }
+
+  /** A synchronous operation's hardware event: done, or a timeout with no card. */
+  now(): number {
+    return this.present ? CARD_IOE : CARD_TIMEOUT;
+  }
+}
+
+/** The card events, in the order the game tests them (FUN_80035AB8): I/O done, error, timeout (no card), new card. */
+export const CARD_IOE = 0, CARD_ERROR = 1, CARD_TIMEOUT = 2, CARD_NEWCARD = 3, CARD_NONE = -1;
 
 /** What the driver needs from the running level. */
 export interface CardHost {

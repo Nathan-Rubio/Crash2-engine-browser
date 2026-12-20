@@ -74,8 +74,8 @@ for (const f of files) {
   press();
   const pauseObject = ram.r32(G.pauseObject);
   if (!player.paused || !pauseObject) {
-    // the level's own conditions (a fade, a demo, 8006CC98 = 0: the intro's cutscenes) can refuse it, and with no
-    // g_player (the warp room's menu asks for a level switch, which this test does not make) nothing reads the pad
+    // the level's own conditions (a fade, a demo, 8006CC98 = 0: the intro's cutscenes, and the warp room while its
+    // memory card menu is open over Crash) refuse it
     console.log(`${hex}: Start did not pause (g_player ${ram.r32(G.player) ? "set" : "0"}, fade ${ram.r32(0x8006cd18 | 0)}, 8006CC98 ${ram.r32(0x8006cc98 | 0)})`);
     continue;
   }

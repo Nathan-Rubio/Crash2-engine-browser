@@ -198,15 +198,18 @@ function flatDraw(
   };
 }
 
-/** The game's sprintf for the conversions its strings use (%d %i %u %x %X %c %s, flags - and 0, width). */
-export function printf(format: string, args: number[]): string {
+/**
+ * The game's sprintf for the conversions its strings use (%d %i %u %x %X %c %s, flags - and 0, width); %s reads the
+ * NUL-terminated string at its argument with `string` (none: empty).
+ */
+export function printf(format: string, args: number[], string: ((address: number) => string) | null = null): string {
   let next = 0;
   return format.replace(/%([-0]*)(\d*)(?:\.\d+)?([diuxXcs%])/g, (_, flags: string, width: string, conv: string) => {
     if (conv === "%") return "%";
     const v = args[next++] ?? 0;
     let t =
       conv === "x" ? (v >>> 0).toString(16) : conv === "X" ? (v >>> 0).toString(16).toUpperCase()
-      : conv === "u" ? String(v >>> 0) : conv === "c" ? String.fromCharCode(v & 0xff) : conv === "s" ? "" : String(v | 0);
+      : conv === "u" ? String(v >>> 0) : conv === "c" ? String.fromCharCode(v & 0xff) : conv === "s" ? string?.(v) ?? "" : String(v | 0);
     const w = Number(width) || 0;
     if (t.length < w) {
       if (flags.includes("-")) t = t.padEnd(w);
@@ -215,6 +218,21 @@ export function printf(format: string, args: number[]): string {
     }
     return t;
   });
+}
+
+/** A NUL-terminated string in RAM (256 characters at most); empty at an address outside it. */
+function cString(ram: Ram, a: number): string {
+  let s = "";
+  try {
+    for (let k = 0; k < 256; k++) {
+      const c = ram.u8at(a + k);
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+  } catch {
+    return "";
+  }
+  return s;
 }
 
 const GLYPH = 400; // FUN_8001B83C: a glyph's quad size unless ~sx / ~sy say otherwise
@@ -234,7 +252,7 @@ function textDraws(ram: Ram, obj: number, rec: number, frame: number, shift: num
   let format = "";
   for (let c; (c = ram.u8at(p++)); ) format += String.fromCharCode(c);
   const sp = ram.r32(obj + 0xbc);
-  let s = printf(format, [8, 12, 16, 20].map((o) => ram.r32(sp - o) | 0));
+  let s = printf(format, [8, 12, 16, 20].map((o) => ram.r32(sp - o) | 0), (a) => cString(ram, a));
   let end = s.length;
   if (end) {
     do end--;

@@ -103,6 +103,9 @@ const step = (held: number) => {
     const ram = level.player.runtime.ram;
     for (let i = 0; i < 161; i++) {
       if (RESET.has(i)) continue;
+      // nsf_open's FUN_800161F8 in the warp room: the card manager's flags (g[59], 8006CC5C) and its game slots
+      // (g[94], 8006CCE8) are new
+      if (level.id === 2 && (i === 59 || i === 94)) continue;
       const now = ram.r32(GLOBALS + 4 * i);
       if (now !== kept[i]) bad(`g[${i}] was ${kept[i]} before the switch, ${now} after`);
     }
