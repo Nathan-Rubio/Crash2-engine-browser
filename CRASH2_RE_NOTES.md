@@ -737,7 +737,13 @@ light colour (+0x26, +0x3A, +0x3E) from the strongest of three sources (+0x22/+0
 type ('S'/'s' analog: stick angle by atan2, magnitude; not ported), +2 buttons (active low, bytes swapped into the held
 word: 0x1000 up, 0x2000 right, 0x4000 down, 0x8000 left, 0x0100 select, 0x0800 start, 0x01 L2, 0x02 R2, 0x04 L1,
 0x08 R1, 0x10 triangle, 0x20 circle, 0x40 cross, 0x80 square). +0x24 pressed, +0x28 held, +0x2C/+0x30/+0x34 history,
-+0x38 angle, +0x3C magnitude (0x100 full), +0x40 direction (0-7, 8 none). The D-pad picks direction, angle and
++0x38 angle, +0x3C magnitude (0x100 full), +0x40 direction (0-7, 8 none). Crash's script (WillC in 1E) tests
+square for the spin and "R1 or circle" (0x28) for crouching and sliding, plus X, L1, L2 and triangle. The developer
+page's keys (`worldview.ts` KEY_PAD, 2026-12-20, as the Crash 1 page): WASD / arrows the D-pad, Space or K cross,
+Shift or J square, E R1 (crouch, slide), Q L1, L circle, I triangle, Enter Start, Backspace Select; keys tapped
+between two game frames still count. A gamepad in the browser's "standard" mapping (an Xbox pad) gives A ✕, B ○,
+X □, Y △, LB / RB L1 / R1, LT / RT L2 / R2, View Select, Menu Start, the D-pad and the left stick as the D-pad (the
+game's analog reading is not ported); the right stick turns the orbit camera. The D-pad picks direction, angle and
 magnitude from the table at 8005B440 (12 bytes per combination; up wins over down, left over right). The second pad
 is copied to 8006CD6C and cleared. **vec_camera_to_world (8001EAD8, opcode 0x2E)**: (Rz(−80060808) ·
 Ry(−80060914))ᵀ · v.

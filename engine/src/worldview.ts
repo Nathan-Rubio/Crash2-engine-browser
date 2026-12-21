@@ -371,6 +371,23 @@ const OBJECT_MESHES = 600;
 export type CameraMode = "game" | "orbit" | "free";
 export const CAMERA_MODES: CameraMode[] = ["game", "orbit", "free"];
 const CHASE_DISTANCE = 1600, CHASE_HEIGHT = 500;
+
+// Keys → pad bits (keyboard layout codes, so they sit in the same place on any layout), as on the Crash 1 page. Crash
+// 2's own script (WillC) crouches and slides on R1 or circle and spins on square: E is R1, as Q / E are L1 / R1 there.
+const KEY_PAD: Record<string, number> = {
+  ArrowUp: PAD.up, KeyW: PAD.up, ArrowDown: PAD.down, KeyS: PAD.down, ArrowLeft: PAD.left, KeyA: PAD.left,
+  ArrowRight: PAD.right, KeyD: PAD.right, Space: PAD.cross, KeyK: PAD.cross, ShiftLeft: PAD.square,
+  ShiftRight: PAD.square, KeyJ: PAD.square, KeyL: PAD.circle, KeyI: PAD.triangle, KeyQ: PAD.l1, KeyE: PAD.r1,
+  Enter: PAD.start, Backspace: PAD.select,
+};
+// Gamepad buttons in the Gamepad API's "standard" mapping (an Xbox pad: A, B, X, Y, LB, RB, LT, RT, View, Menu, the
+// stick presses, then the D-pad) → pad bits
+const GAMEPAD_PAD = [
+  PAD.cross, PAD.circle, PAD.square, PAD.triangle, PAD.l1, PAD.r1, PAD.l2, PAD.r2, PAD.select, PAD.start, 0, 0,
+  PAD.up, PAD.down, PAD.left, PAD.right,
+];
+/** The first connected gamepad, if any. */
+const gamepad = () => (navigator.getGamepads?.() ?? []).find((g) => g?.connected) ?? null;
 const WALK = 1200; // the stand-in's speed, world units per second
 
 interface Gpu {
@@ -405,7 +422,7 @@ export class WorldView {
   readonly target = [0, 0, 0];
   private camera: GameCamera | null = null;
   private player: Player | null = null;
-  /** The pad bits held from the keyboard (game and orbit cameras with Crash). */
+  /** The pad bits held from the keyboard and the gamepad (game and orbit cameras with Crash), read each game frame. */
   private held = 0;
   private marker: Gpu | null = null;
   private readonly canvas: HTMLCanvasElement;
@@ -423,6 +440,8 @@ export class WorldView {
   private pending = 0;
   private lastTime = 0;
   private readonly keys = new Set<string>();
+  /** Keys pressed since the last game frame, so a tap shorter than a frame still counts (as on the Crash 1 page). */
+  private readonly tapped = new Set<string>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -563,10 +582,14 @@ export class WorldView {
         this.onModeChange?.();
       }
       this.keys.add(e.code);
+      this.tapped.add(e.code);
       e.preventDefault();
     });
     c.addEventListener("keyup", (e) => this.keys.delete(e.code));
-    c.addEventListener("blur", () => this.keys.clear());
+    c.addEventListener("blur", () => {
+      this.keys.clear();
+      this.tapped.clear();
+    });
     c.addEventListener("pointerdown", (e) => c.setPointerCapture(e.pointerId));
     c.addEventListener("pointermove", (e) => {
       if (!c.hasPointerCapture(e.pointerId) || this.cameraMode === "game") return;
@@ -603,14 +626,13 @@ export class WorldView {
       return;
     }
     if (this.player) {
-      // the pad: arrows or WASD for the D-pad, Space or K for cross (jump), J for square (spin), L for circle, I
-      // for triangle (the HUD), Enter for Start (the scripts' Start and main_loop's pause, GoolRuntime.pauseCheck;
-      // the title, the menus), Backspace for Select (as the Crash 1 page)
-      const any = (...codes: string[]) => codes.some((c) => this.keys.has(c));
-      this.held = (any("ArrowUp", "KeyW") ? PAD.up : 0) | (any("ArrowDown", "KeyS") ? PAD.down : 0) |
-        (any("ArrowLeft", "KeyA") ? PAD.left : 0) | (any("ArrowRight", "KeyD") ? PAD.right : 0) |
-        (any("Space", "KeyK") ? PAD.cross : 0) | (any("KeyJ") ? PAD.square : 0) | (any("KeyL") ? PAD.circle : 0) |
-        (any("KeyI") ? PAD.triangle : 0) | (any("Enter") ? PAD.start : 0) | (any("Backspace") ? PAD.select : 0);
+      // the pad is read each game frame (buttons); the right stick turns the orbit camera, as on the Crash 1 page
+      const pad = gamepad();
+      if (pad && this.cameraMode === "orbit") {
+        const [, , x = 0, y = 0] = pad.axes;
+        if (Math.abs(x) > 0.2) this.yaw -= x * 2.5 * seconds;
+        if (Math.abs(y) > 0.2) this.pitch -= y * 1.5 * seconds;
+      }
       return;
     }
     // the stand-in walks on the ground plane relative to where the view looks
@@ -619,6 +641,30 @@ export class WorldView {
     this.target[0] += Math.round((-sy * ahead + cy * side) * step);
     this.target[2] += Math.round((-cy * ahead - sy * side) * step);
     this.target[1] += Math.round(lift * step);
+  }
+
+  /**
+   * The pad bits for this game frame: the keys held or tapped since the last frame (KEY_PAD), and the first gamepad's
+   * buttons (GAMEPAD_PAD) with its left stick as the D-pad. The game reads analog sticks itself (pad_update 800158E0,
+   * pad types 'S' / 's'), which is not ported: the stick only presses the D-pad here.
+   */
+  private buttons(): number {
+    let bits = 0;
+    for (const code of this.keys) bits |= KEY_PAD[code] ?? 0;
+    for (const code of this.tapped) bits |= KEY_PAD[code] ?? 0;
+    this.tapped.clear();
+    const pad = gamepad();
+    if (pad) {
+      pad.buttons.forEach((b, i) => {
+        if (b.pressed) bits |= GAMEPAD_PAD[i] ?? 0;
+      });
+      const [x = 0, y = 0] = pad.axes;
+      if (y < -0.5) bits |= PAD.up;
+      if (y > 0.5) bits |= PAD.down;
+      if (x < -0.5) bits |= PAD.left;
+      if (x > 0.5) bits |= PAD.right;
+    }
+    return bits;
   }
 
   /** One game frame of the game camera, then the view from it (game) or behind the stand-in (orbit). */
@@ -631,6 +677,7 @@ export class WorldView {
     for (let i = 0; i < frames && this.levelAsked === null; i++) {
       // main_loop's pause first (Start), then its level switch (80011A6C): the page loads the level asked for, with
       // what this one carries
+      if (this.player) this.held = this.buttons();
       this.player?.pauseCheck();
       // the world's animated textures run on g_gameTimer, which frame_end holds while paused
       if (!this.player?.paused) this.timer++;
