@@ -6,7 +6,7 @@ date checked. Mark anything not yet checked against the executable or the real g
 The Crash 1 notes (`C:\Users\INTEL\Downloads\Crash\CRASH_RE_NOTES.md`) describe the same family of engine in detail.
 Use them as a map of what to look for, but don't trust a Crash 1 address, offset or constant here until it is checked.
 
-## Status (2026-12-17)
+## Status (2026-12-22)
 
 Milestone 1 done: disc extracted, executable facts recorded, Ghidra project made and analysed, GhidraMCP connected to
 `SCUS_941.54` (checked with `get_program_info`: MD5 `843f68e631f5350df87b513eac19baee`, 872 functions).
@@ -14,8 +14,7 @@ Milestone 1 done: disc extracted, executable facts recorded, Ghidra project made
 Milestone 2 done: the NSD/NSF layout is confirmed in the executable (sections below), and the engine reads every
 level: `engine/src/nsf.ts` (Crash 2 type names, chunk type 5), `engine/src/nsd.ts` (Crash 2 level header, spawn
 records, hash lookup), `engine/src/disc.ts` (accepts SCUS_941.54). `node test/levels.ts ../extracted` lists all 38
-levels and checks the layout: 0 problems. The developer page's Entries tab shows the level header, spawns and GOOL map;
-the 3D view, GOOL scripts, game page and the other Node tests are still Crash 1 code and are not run on Crash 2 yet.
+levels and checks the layout: 0 problems. The developer page's Entries tab shows the level header, spawns and GOOL map.
 
 Game loop mapped (section "Game loop"): about 40 functions and 35 globals named in the Ghidra project.
 GOOL format worked out (section "GOOL format"; `engine/src/goolformat.ts`, checked on every GOOL entry by
@@ -44,9 +43,9 @@ Objects drawn (section "Object models and drawing"; `engine/src/objmodel.ts`, `o
 frame and every level's object draws by `engine/test/objects.ts`): Crash, crates, enemies, fans, the warp-in rings and
 the other models the scripts queue, with the game's matrices (8001AA80), vertex decoding, polygon commands, textures,
 vertex colours, flash colour and one-sided faces. Render modes 1, 6 (objects in water), 10 (dark levels), 12
-(reflections) and 19 (Crash's warp-in cut) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech)
+(reflections), 19 (Crash's warp-in cut) and 8 (Cortex's holograms) and emitter kinds 0, 3, 4 and 5 (lit gems, crystals and N. Gin's mech)
 ported (section "Object render modes and emitters"), and the screen-space draw kinds 6, 11, 13 and 14 (the title
-screen's logos, the warp room's gem and crystal icons); mode 8 and draw kind 7 not yet. Sprites and text: see below.
+screen's logos, the warp room's gem and crystal icons, the menus' letters); draw kind 7 not yet. Sprites and text: see below.
 Solid objects ported (section "Solid objects and touches"; `engine/src/gool/solids.ts` and the object parts of
 `collision.ts`, checked on every level by `engine/test/touch.ts`): the solid list (8002C324), object floors, walls and
 ceilings, contacts, GOOL event selectors 1-5 and misc 14. Crash stands on crates, breaks them, is stopped by them and
@@ -100,6 +99,12 @@ and leaves Crash playing at home, X skips it to the warp room; the scripts' othe
 Sound ported (2026-12-19; section "Sound"; `engine/src/audio/gamesound.ts`, `test/sound.ts`): the sound effects of
 opcodes 0x41 / 0x42 with the game's voice records, panning, fades and streamed (SDIO) samples, the zone music with its
 fades, Aku Aku's tune, the pause fade, on the Crash 1 software SPU and sequencer (`audio/spu.ts`, `music.ts`).
+The game page runs Crash 2 (2026-12-22; section "Game page"; `engine/play.html`, `play.ts`): it reads the player's disc
+image and starts where `main` does, on level 0x3C. The title's demos play (section "Demos"; `test/demo.ts`).
+The title sequence put right (2026-12-22; section "Stars, rain, snow, and the title's draw order"; `effects.ts`,
+`worldview.ts` drawOrdered, `test/effects.ts`): its stars, the Universal logo's seams, the Naughty Dog logo's parts. The
+same routines give the rain (0F, 1E), the snow (0E, 1D, 25) and the starry skies (02, 07, 28, 29).
+Later, by the user's decision (2026-12-22): the four demos that drift wait until the project is almost finished.
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -314,7 +319,8 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
      (8 at most), bit 11-12 tri/quad kind, bits 0-10 polygon. The game draws the world in that order (like Crash 1's
      SLST; our engine keeps the depth buffer, see CLAUDE.md).
    - Weather-like effects when `g_updateMask & 0x20000001` and the zone's flags (80062AD8) have 0x10
-     (`effect_draw_rain?` 80044F54, random semi-transparent lines) or 0x400000 (80045218, not looked at).
+     (80044F54, stars / rain / snow) or 0x400000 (80045218, dots): section "Stars, rain, snow, and the title's draw
+     order".
    - `gool_update_all(!paused)` (8001C29C) [8001D5EC].
    - `object_draw_queue_flush` (8003DB94): draws the per-object records queued by `gool_object_render`.
    - `frame_end` (8001645C) [80016E5C].
@@ -554,7 +560,8 @@ property op 8003756C, `entity_property_find` 80031AE8 (mode 2) and `entity_prope
 `jr ra` lands on), gp = 8005F17C. The R3000 core emulates branch and load delay slots. If a block leaves s5 = 0 the
 return handler runs, as at 8003AADC.
 
-**Not ported yet (kept to their stack effects; the test counts each call):** the analog stick and demo playback in pad_update 800158E0,
+**Not ported yet (kept to their stack effects; the test counts each call):** the analog stick in pad_update 800158E0
+(its demo playback: since ported, section "Demos"),
 sound (ops 0x41, 0x42, the voice release in kill FUN_80032808, command 6 FUN_80033DE0: since ported, section
 "Sound"), the stream ops 0x4A-0x4D
 (gool_op_stream_* 80039A14 / 80039AA4 / 80039B14 / 80039C08 → FUN_80027664 / 800278F8 / 800270C4 / 80027600; only the
@@ -562,7 +569,9 @@ warp room (02) and title (3C) scripts use them: since ported, section "Picture s
 disc). See "GOOL operations finished" and "Deaths and checkpoints" for the rest.
 
 **Assumptions to check against the real game:**
-- dt (1F800054) is fixed at 0x22 and the game timer (`g_gameTimer` 80060944) counts one per frame; `g_frameCount` one per frame.
+- The clock runs 0x22 a frame (a demo plays its recorded clock), `g_frameCount` = clock / 0x22, dt comes from the clock
+  step (section "Demos"), and `g_gameTimer` 80060944 counts one per frame. The step over a level load is made up: 2000
+  ticks (`LOAD_STEP`, section "Game page").
 - The update mask (8006CB94) and g_updateMaskNext (8006CB80, GOOL g[4]) start at 0x0C01FFFF as zdat_level_start sets
   them for play; frame_end copies the next mask each frame (scripts change g[4], e.g. Crash's deaths clear bit 2).
 - Entity property lists hold 0 at +4 on the disc, but `entity_path_eval` reads the zone entry from there. The runtime
@@ -1151,8 +1160,9 @@ path (record +4) with camera_set_path(zone, path, progress, 0); the player is th
 entity_spawn (or by camera_set_path's own spawn, 80020898). Ported as `GoolRuntime.levelStart()`, which `Player`
 calls at each start:
 - **The warp room (level 2)**: record 4 while g[90] (8006CCD8) has bit 1. Otherwise the level Crash came from: g[89]
-  (8006CCD4), or g[20] (8006CBC0) when that is 99, shifted down 8 (99 too: the `sra` is in the delay slot of the
-  branch that tests it, so it always runs). The jump table at 800102EC maps a few levels to others first: 3 → 0xD
+  (8006CCD4), or g[20] (8006CBC0) when that is 99, shifted down 8 unless it is still 99 (8001FAA8 branches to 8001FAB4
+  with a `nop` in its delay slot, past the `sra`; corrected 2026-12-22, the shift was applied to 99 too, which made a
+  new game level 0 → record 4, the save pad and its menu). 99 is not in the table: record 3. The jump table at 800102EC maps a few levels to others first: 3 → 0xD
   (g[27] 8006CBDC bit 8 set or g[10] 8006CB98 = 0x300) else 0x21; 6 → 0x11 (bit 0x40 / 0x300) else 0x1E; 7 → 0x10;
   8 → 0x21 (bit 0x100 / 0x300) else 0x11; 9 → 0x10 (bit 0x200 / 0x300) else 0xD; 0x25 → 0x17; 0x27 → 0xD. The
   record is 1 + the level's position in the table at 8005B914 (25 14 30 0 24 31 29 32 17 35 27 34 10 33 23 22 19 21
@@ -1162,12 +1172,15 @@ calls at each start:
 - With 8005F1F4 = 1 (then cleared), the record takes checkpoint record 0's zone and path (8006097C / 80060980) and
   the camera starts at its progress (80060984).
 
-Loading level 02 directly (all globals 0, as the developer page does) gives level 0 → record 4: zone 0__2Z, path 1,
-(745, 0, −2062), the save pad. Record 0 (0, 1100, −5200) is outside zone 0__2Z's box (z −4800..4800), so starting there
+**A new game** (g[89] = g[20] = 99: after the intro, played or skipped, or level 02 opened directly) gives record 3,
+(1385, 0, −800). When Crash's warp-in ends CHeOC (subtype 3, sub @16F) finds g[70] bit 2 clear and goes to state 7, the
+first hologram; Crash is held in WillC state 66 for about 1000 frames, then free (state 1). Checked in Node
+(`engine/test/levelchange.ts`) and in the browser. The title's LOAD GAME sets g[90] bit 1 → record 4: zone 0__2Z,
+path 1, (745, 0, −2062), the save pad, whose menu opens. Record 0 (0, 1100, −5200) is outside zone 0__2Z's box (z −4800..4800), so starting there
 had no floor. On the pad the hologram (CHeOC state 5, once Crash has stood still on it for v38 = 0x1200 or 0x3900, by v70) opens
 the memory card menu (CardC sub 1) and Crash waits in state 32 for event 21; closing the menu sends CHeOC to state 6,
-which frees Crash (state 1). Section "Memory card" has the menu's paths. A level opened onto the pad (the developer
-page, a loaded game) opens the menu again by the same script.
+which frees Crash (state 1). Section "Memory card" has the menu's paths. A level opened onto the pad (a loaded
+game) opens the menu again by the same script.
 
 ### Warp room portals (2026-12-20; CHeOC in level 02; checked in Node and in the browser)
 
@@ -1417,8 +1430,8 @@ handlers of an earlier one):
 |---|---|---|---|---|
 | 0x1 | prop 0x186: 80062ACC = 6 (object render mode), a3c = p0 << 4, a40 = p2, a44 = p1, ad0 = p3, ad4 = p4, 8006CD48 = p0 (else 0x80000000, ad0 = ad4 = 0) | objects only (gool_object_render 8001B490-8001B6BC) | 02 0A 0D 19 1D 1E 20 21 22 23 25 | yes (2026-12-18): render mode 6 |
 | 0x1000 | prop 0x297: ad0 = p1, ad4 = p2, 8006CCE4 = p0 (read at 8001B550) | objects only | 0E 11 13 1D 22 | the values (2026-12-18), read by mode 12 for Crash |
-| 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none | 02 07 28 29 | no |
-| 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none | 0E 0F 1D 1E 25 3C | no |
+| 0x400000 | prop 0x2AA: 80062A94..AA0 (AA0 read by main_loop 80011D40) | none (dots, 80045218) | 02 07 28 29 | yes (2026-12-22) |
+| 0x10 | prop 0x1B5 (scroll offsets a6c..a78, a88, a8c, a90 = 8006CCD0, read by main_loop 80011CFC), 0x1B6 (a7c..a84) | none (streaks, 80044F54) | 0E 0F 1D 1E 25 3C | yes (2026-12-22) |
 | 0x800004 | ACC = 10, ADC = 0x12, light points 80062A58..A64 from 8006CC48 / 8006CD50 | 80044A70 / 80042420 / 80042698 / 80044E48 / 80044EC0 | 07 0C 25 27 (bit 4) | yes (2026-12-18) |
 | 0x200 | | 80043B5C / 80043B74 / 80043C48 / 80043C2C / 80043D34 | 19 1D 20 21 22 | yes (2026-12-20) |
 | 0x100 | a50 = 8006CC38 << 4, a54 = 8006CC3C, ac0 = g[136] << 4, ac4 = g[137], light points from 8006CD50 / 8006CC48 (the latter only while 8006CC4C >> 8 ≠ 0) | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | yes (2026-12-20) |
@@ -1589,22 +1602,28 @@ in memory) and in the browser (levels 0F, 02, 09, 11).
 **Tables** (all indexed by the mode obj+0x121, else the zone default 80062ACC): draw routine 8005B708[mode] (same
 frame) and 8005B70C[mode] (between frames), prep 8005B75C[mode] / 8005B760[mode] (the tables overlap by one word, so
 neighbouring modes share entries). Modes on the disc: 1 (default), 6 (zone flag 1), 10 (flag 0x800004), 12, 19, 8
-(none seen). Prep: 1 → `jr ra`; 6 → 800432F4 (record words 0x15 / 0x16 / 0x17 to scratch 292 / 300 / 304); 8 and 19 →
+(the warp room's holograms). Prep: 1 → `jr ra`; 6 → 800432F4 (record words 0x15 / 0x16 / 0x17 to scratch 292 / 300 / 304); 8 and 19 →
 80043310 (0x15 → 292, 0x16 → 300); 12 → 800434EC (record word 0x14 & 0xFFFE << 16 to 116); 10 → 80043324.
 gool_object_render (8001ABF8, 8001B5F0-8001B6C4) fills record words 0x15-0x17 for modes 6, 8 and 19 from the object
 when obj+0xAC bit 31 is set (obj+0x9C << 4, obj+0xA0, obj+0xA4), else from the zone (80062A3C / A40 / A44, property
 0x186 under flag 1); for mode 12 word 0x14 (below). Emitter kinds 4 and 5 force mode 1 (8001AFF4).
 
 **Mode 19 (and 8): a cut at a height** (8003E118 / 8003F1C8 store the per-polygon routine 800454A4 in scratch 304;
-mode 8's 8003E128 / 8003F1D8 store 8003E4FC, not looked at). 800437D8: level = (scratch 292 − obj.y·16) / scale y
+mode 8's 8003E128 / 8003F1D8 store 8003E4FC, below). 800437D8: level = (scratch 292 − obj.y·16) / scale y
 (data block +0x18; 32-bit subtract, signed divide), in model units. Per vertex d = level − y (the decoded vertex's
 high half). 800454A4 sorts the triangle by the signs of the three d's; a triangle across the height is split at it
 (8003E940 places the new vertex at y = level, x/z/UV interpolated in 16.16), and each piece is sent to the kind's
 emitter by 80045878 only when d (of an original corner of that piece) xor scratch 300 is >= 0. So the kept part is
 where level − y has the sign of record word 0x16. Used by Crash's warp-in (Cwa0V, obj+0x121 = 19, obj+0xAC bit 31,
 obj+0x9C the rising height, obj+0xA0 = 0): he is drawn from the feet up (level 0F: from 127 to 435 against a model
-0-450 high, over about 60 frames). In the engine: `objmesh.ts` ObjectDraw.clip, and the fragment shader drops the
-fragments on the other side (`uClip`), which is the same as the split.
+0-450 high, over about 60 frames). The two new corners of a split are white (8003EA08-8003EA18), so the cut's edge
+glows (mode 19 forgets to load that colour for the first piece when corner A is alone, 8004555C: it keeps C's).
+
+**Mode 8: Cortex's holograms** (8003E4FC, 2026-12-22): the same split, but every piece is drawn. 8003EA1C: a piece
+where d xor scratch 300 is >= 0 gets 3/4 of its colours (c/2 + c/4) and its three screen x + 3 pixels; the others go as
+they are. The scripts sweep the height up and down the head, so a white line runs over it with the picture shifted on
+one side. Used by CHeOC state 11 in the warp room. In the engine both modes are split when the mesh is built
+(`objmesh.ts` cutTriangles; the height is in the mesh's key, new corners' texture coordinates come from aFirst).
 
 **Mode 12: reflections** (80040168 / 800417B0). Every triangle is sent twice: first with each vertex's y replaced by
 H − y (scratch 116 = H << 16, from record word 0x14 & 0xFFFE), the facing bit 238(v1) ^ 0x8000 and the depth base 248
@@ -1671,7 +1690,11 @@ everywhere: Crash +24 to +40, the warp-in rings −10 / −50, crates and enemie
 the title backdrop −2048 (always slot 0, the back). The engine keeps the depth buffer for the world and world-space
 objects and ignores the offset there; only screen-space objects, whose depth means nothing in the world, take it, as a
 camera depth 32 · offset / 3 further (three SZ per slot / 32), held within the view's near and far planes (`worldview.ts`
-uDepthShift). This assumes the world's polygons use the same slot base (1904); not checked in the world renderer.
+uDepthShift). That alone loses the order when several are held at the near plane, so since 2026-12-22 the screen-space
+objects are also drawn after the others, sorted by their slot (`screenOrder`; models and sprites from 1904, text from
+0x800 − H / 2, 80018900), in the order the game links them within a slot. Seen on the save menu's ENTER NAME screen
+(CardC, H = 491): the grid's letters have offset 200 (slot 1957), the selected letter 600 (slot 2357, held to 2047), so
+it is in front; before, both ended at the near plane and the grid was drawn over it. This assumes the world's polygons use the same slot base (1904); not checked in the world renderer.
 
 **Mode 6: objects in water** (8003FF14 same frame / 80040FC4 between frames; prep 800432F4 puts record words 0x15 /
 0x16 / 0x17 in scratch 292 / 300 / 304: the water height (<< 4), a shift and a colour mask, from the object when
@@ -1721,7 +1744,7 @@ have y bit 2) stays lit while Crash is darkened; in the jungle the ground around
 to black, and with "Fog and light" off everything is lit. `test/objects.ts`: 4,115 mode 10 draws in 07 0C 25 27.
 Not compared with the real game.
 
-**Not yet:** mode 8's 8003E4FC (not seen), emitter
+**Not yet:** emitter
 kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
 
 ## Sprites and text (2026-12-19; Ghidra headless; `engine/src/sprites.ts`)
@@ -1790,7 +1813,8 @@ the rotation in camera axes and the translation turned by the view, screen ones 
 the title (3C: the Sony, Universal and Naughty Dog screens, NEW GAME / LOAD GAME), the warp room's memory card menu
 (02: LOAD GAME, the four slots, CANCEL, the boxes; its "ICON 1-4" boxes are the TPAG's own placeholders, which the
 game overwrites with each slot's level picture: section "Picture streams"), the intro's ONE YEAR LATER (1C) and the wumpa fruit (1A).
-Not compared with the real game; the faint lighter rectangle around the Universal logo sprite (3C) is not explained.
+Not compared with the real game. (The faint lighter rectangle once noted around the Universal logo, 3C, is not seen
+since its seams were fixed on 2026-12-22.)
 
 ## Sound (2026-12-19; Ghidra headless; `engine/src/audio/gamesound.ts`, run on every level by `engine/test/sound.ts`)
 
@@ -1992,6 +2016,89 @@ frame_end would copy it.
 
 **Not checked:** the real game (DuckStation); the portal rings in view.
 
+## Demos (2026-12-22; Ghidra headless; `engine/src/gool/runtime.ts` demoPick / demoStart / demoPad, `engine/test/demo.ts`)
+
+Left alone, the title (3C, GamOC) asks for a level with g_gameMode (8006CBB4, g[17]) = 0x600. It goes round 1E, 21, 0E,
+12, 23, 1D, 09 by g[114]; these are the seven levels with a PBAK entry.
+
+- **Choosing:** zdat_level_start calls FUN_8002FE58, which finds the PBAK entry (type 0x13, name "pb" + digit + level
+  character + "B") and puts it in g_pendingDemo 8005F388, with 800675AC = -1 and 8006CD14 = 3. The engine does this
+  before preloadCommon, because the fade in there depends on g_gameMode.
+- **Starting:** `demo_start` 8002FDCC and FUN_8002FCF8, the frame after the load: mode 2, the recorded checkpoint
+  record, Crash's box, the random seed (8005F220) and g_gameTimer.
+- **Playing:** pad_update 800158E0 takes the held buttons and the clock from the records. FUN_80016F04 turns the clock
+  step into dt: 0x11, 0x22 or 0x33, longer steps as they are.
+- **Ending:** on the last record or a button in 0x9F0: mode 4 (fade out), then event 0xE00 to the "DEMO" caption (DispC
+  subtype 8, g[76] 8006CCA0), which goes back to 3C with g_gameMode 0x600 and g[10] = 6.
+
+PBAK item: +0 record count, +4 seed, +8 level, +0xC g_gameTimer, +0x10 checkpoint record (0x1060 bytes), +0x1070 clock,
++0x1074 Crash's box (6 words), +0x108C first dt, +0x1090 the records (clock, held buttons).
+
+**Open: four demos drift** (left until the project is almost finished, by the user's decision on 2026-12-22). The recordings are real play, so they measure the engine against the game. In 1E, 12 and 09
+Crash lives to the end. In 0E, 1D, 21 and 23 he dies on the way (frames about 774, 602, 157 and 772; `DRIFTS` in the
+test). In 21 a platform (PlatC, entity 13) is not where the recorded jump expects it at about frame 150, which points to
+the timing of objects, not Crash's movement. Starting g_gameTimer a few counts earlier or later does not fix it.
+
+## Stars, rain, snow, and the title's draw order (2026-12-22; machine code; `engine/src/effects.ts`, `worldview.ts`, `engine/test/effects.ts`)
+
+main_loop (80011CDC-80011D78) draws two particle fields after the world and before gool_update_all, while g_updateMask
+has 1 or 0x20000000 and the field's count is not 0. Both start the same random numbers again every frame (at =
+0x30125400, s6 = 0x493583FE; each step gives eight new bits in the top byte) and loop count + 1 times.
+
+**Streaks, 80044F54 (zone flag 0x10).** Semi-transparent lines (LINE_G2) from where a point was last frame to where it
+is now, in a box of 0x2000 × 0x1000 × 0x2000 that repeats around the camera; a point that came round the box this frame
+is not drawn. Settings (FUN_80020A24): property 0x1B5, s16, interpolated: step x, y, z (taken off the position
+80062A74 / A76 / A78 each frame that is not paused; the last one is kept in A6C / A6E / A70), count, y offset (A88), OT
+slot (A8C). The count goes through g[88] (8006CCD0): the 1E and 0F script LighC scales a sound's volume by it, which was silent
+before. With g_updateMask 0x10000000 the step and the count are the scripts' g[85]-g[88]. Property 0x1B6: colour at the
+old end, colour at the new end, draw mode word (its bits 5-6 are the blend mode).
+- 3C: step (2, 80, 0), 1000, −4000, slot 10, additive: the stars. 0E, 1D: snow, additive; 25: averaged; 0F, 1E: rain,
+  a quarter added. The levels' slot is 1904: in front of everything.
+- The rotation is whatever the GTE holds: the camera matrix 80060774 with a world drawn (80011BB4); without one, what
+  camera_setup_matrices left, 80060754 before its yaw product (roll and pitch only, no −5/8, z not negated).
+
+**Dots, 80045218 (zone flag 0x400000).** 1×1 opaque greys (random byte | 0x40) in fixed directions. Property 0x2AA:
+count (AA0), y offset (A94), OT slot (A9C), shift down of y (A98). 02: slot 575; 07: 0; 28: 1 and 900; 29: 900.
+
+Engine: `Player.frame` steps the settings in RAM and makes both fields in the game's own pixels (512 × 216); the view draws
+them one PS1 pixel wide. World and object polygons use slot 1904 − (SZ1 + SZ2 + SZ3) / 32, so a slot is the depth
+(1904 − slot) · 32 / 3 for the depth test; slots 0 and 1 are drawn right after the sky, before the world.
+
+**H in RAM.** camera_set_path's projection distance is now written to 80060884 each frame. Before, vector sub-op 1
+(FUN_8001ED60) read whatever the executable starts with, also where property 0x130 gives another distance.
+
+**The title's draw order.** With no world drawn (3C), the pictures are flat parts nearly in one plane, ordered by obj+0x118
+alone (the Naughty Dog logo: −60 to +284), so the depth buffer hid the paws and made the parts flicker. `drawOrdered`
+sorts these objects' polygons by OT slot, as the game does; levels with a world keep the depth buffer. Within a slot the
+first polygon added ends on top. Order of adding: the fields, text (at once, with slot obj+0x118 + 0x800 − H / 2 −
+ΣSZ / 32, 800186D8 / 8001856C), then the object queue from the last queued to the first (gool_object_render links each in
+front at nextFrame + 0x2088; 8003DB94 walks it), each in its command list's order. A polygon with a vertex at SZ <= 0 is
+dropped (8003EBD0-8003EBE4).
+
+**The Universal logo's seams.** UI1YV's 60 triangles share exact corners. The view's picture is antialiased, and a pixel
+whose middle lies outside a triangle read the texel past the tile's edge. The texture coordinates are now taken inside
+the covered part (`centroid`), which holds for every textured polygon of the engine.
+
+Seen in the browser: the title sequence from the Sony screen to NEW GAME / LOAD GAME, the rain in 1E, the snow in 0E, the
+dots in 02, 07 and 28. Not compared with the real game. The thin lines in the flash over "DOG" are the models
+DD1YV / DD2YV (light walls rising from the letters' outlines, seen edge on).
+
+## Game page (2026-12-22; `engine/play.html`, `play.ts`, `session.ts` startLevel, `gamefiles.ts`)
+
+- The page reads the disc image, keeps the files in IndexedDB "crash2-engine-game" (apart from the Crash 1 page's) and
+  starts level 0x3C with nothing carried over, as `main` (800117BC) does. Both pages open levels through `startLevel`.
+- Seen in the browser: boot screens, title, demos, NEW GAME → intro (1C) → skipped to the warp room (02), saving, a page
+  reload, LOAD GAME, the Turtle Woods portal (1E).
+- After the intro, played or skipped, the warp room opens on the first hologram (spawn record 3, "zdat_level_start").
+- **The clock over a load:** IntOC (1C) stops category 0x200 updates (g[4] bit 0x100) on its first frames, while the HUD
+  counters (DispC) still wait 5 frames before hiding. With a clock of one frame per step they stayed on screen over "ONE
+  YEAR LATER". The console's clock runs on while the disc is read, so the first frame's step is long and the wait is
+  over at once. The engine's step is `LOAD_STEP` = 2000 ticks: the length is an assumption, not measured. dt counts from
+  g_prevFrame, which stays put while 800675AC counts the frames not drawn.
+- No page uses these Crash 1 modules any more: `viewer.ts`, `vm.ts`, `camera.ts`, `collision.ts`, `atmosphere.ts`,
+  `objects.ts`, `screens.ts`, `exe.ts`. They are still in the folder, with the Crash 1
+  tests `test/memcard.ts`, `player.ts` and `vm.ts`, which are not run.
+
 ## Level files (NSD/NSF), checked 2026-12-13 on all 38 levels (`engine/test/levels.ts`)
 
 - **NSF:** same 64 KB chunks as Crash 1 (0x1234 plain, 0x1235 compressed; the Crash 1 decompressor reads them all).
@@ -2076,7 +2183,7 @@ From community knowledge, to check one by one:
 - **GOOL:** confirmed 2026-12-13, see "GOOL format": same entries, states, events and operands; opcodes renumbered
   (0x00-0x4E) with a few new ones, and native R3000 code blocks inside the bytecode. The Crash 1
   disassembler/decompiler needs the new opcode table and a way to show (and run) native blocks.
-- **Other entry types** to identify: demos, speech (Crash 3), images for the warp rooms and screens, new sound banks.
+- **Other entry types** to identify: speech (Crash 3), images for the warp rooms and screens, new sound banks.
 - **Game structure:** warp rooms instead of an island map, crystals/gems/relics (Crash 3 time trials), save/load and
   passwords that differ.
 
@@ -2088,4 +2195,4 @@ From community knowledge, to check one by one:
 3b. Zones and the game camera, with a stand-in for Crash. Done 2026-12-15.
 3c. Object physics, world collision, Crash on the developer page, object drawing. Done 2026-12-16.
 4. Zones, camera paths, entities; then objects with GOOL; then Crash himself, collision, the camera, sound.
-5. Warp room, saving, the game page for Crash 2. Then the same steps for Crash 3.
+5. Warp room, saving, the game page for Crash 2 (done 2026-12-22). Then the same steps for Crash 3.

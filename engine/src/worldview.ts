@@ -10,11 +10,12 @@
 // - orbit: behind and above the stand-in, the mouse turns it;
 // - free: fly anywhere (WASD/QE, mouse to look, wheel for speed). Orbit and free draw every world of the level.
 import { LOD_SHIFTS } from "./scenery.ts";
-import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
+import { TABLE_HEAD, WORLD_STRIDE, type PrimitiveList, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { objectMesh, type ObjectDraw } from "./objmesh.ts";
+import type { ParticleField } from "./effects.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
@@ -31,7 +32,9 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec3 aDepthPoint;
 layout(location = 3) in uint aTexture; // bits 0-11 texture word, 12-13 corner, 14-31 table base (worldmesh.ts)
-layout(location = 4) in vec3 aFirst;   // the polygon's first vertex
+// the polygon's first vertex; for models (objmesh.ts cutTriangles) x, y: the other corner of a cut edge and how far
+// toward it, z: 1 = moved 3 pixels to the right
+layout(location = 4) in vec3 aFirst;
 uniform mat4 uMatrix;
 uniform usampler2D uTable;
 uniform uint uTimer;
@@ -86,9 +89,10 @@ out vec3 vSplitColor;
 out float vSplitY;
 flat out vec3 vFront;       // lit kinds: the polygon's colour seen from the front and from behind
 flat out vec3 vBack;
-out float vModelY; // a model's own height (model units), for the clip of render modes 19 and 8
 flat out uint vOneSided;
-out vec2 vUv;
+// centroid: the picture is antialiased, and at a polygon's edge the pixel's middle may lie outside it, which would read
+// the texel past the polygon's own (hairlines between the tiles of a picture, as in the Universal logo)
+centroid out vec2 vUv;
 flat out uvec4 vTexture; // page layer + 1 (0 = untextured), colour mode | column << 2, CLUT x, CLUT row
 flat out int vBlend;     // 3 = opaque
 
@@ -149,7 +153,6 @@ vec3 litColor(int ir1, int ir3, bool back) {
 
 void main() {
   vec3 position = aPosition;
-  vModelY = aPosition.y;
   vColor = aColor.rgb;
   // world vertices carry y bits 2-3 in the colour's fourth byte (worldmesh.ts)
   uint marks = uModel ? 0u : uint(aColor.a * 255.0 + 0.5);
@@ -162,6 +165,7 @@ void main() {
   if (!uModel && uRenderer == 0x200 && (marks & 1u) != 0u)
     position.y += float(uWave[((int(position.x) + int(position.y) + uWaveCam) >> 4) & 15]);
   gl_Position = uMatrix * vec4(position, 1.0);
+  if (uModel) gl_Position.x += aFirst.z * 3.0 / 256.0 * gl_Position.w; // render mode 8 (8003EA6C), of 512 across
   if (uModel && uDepthShift != 0.0) {
     float f = clamp(gl_Position.w + uDepthShift, ${NEAR + 1}.0, ${FAR * 0.99}.0);
     gl_Position.z = (${(FAR + NEAR) / (FAR - NEAR)} + ${(-2 * FAR * NEAR) / (FAR - NEAR)} / f) * gl_Position.w;
@@ -272,6 +276,11 @@ void main() {
   uint clut = r0 >> 16, page = r1 >> 16;
   uint uv = corner == 0u ? r0 & 0xffffu : corner == 1u ? r1 & 0xffffu : corner == 2u ? r2 & 0xffffu : r2 >> 16;
   vUv = vec2(float(uv & 0xffu), float(uv >> 8));
+  if (uModel && aFirst.y != 0.0) {
+    uint to = uint(aFirst.x + 0.5);
+    uint uv2 = to == 0u ? r0 & 0xffffu : to == 1u ? r1 & 0xffffu : r2 & 0xffffu;
+    vUv += floor((vec2(float(uv2 & 0xffu), float(uv2 >> 8)) - vUv) * aFirst.y);
+  }
   uint layer = word(base + 2u + ((page >> 10) & 7u));
   vTexture = uvec4(layer, ((page >> 7) & 3u) | ((page & 3u) << 2), (clut & 0x3fu) * 16u, (clut >> 6) & 0x7fu);
   vBlend = int((page >> 5) & 3u);
@@ -284,12 +293,10 @@ precision highp int;
 precision highp usampler2DArray;
 uniform usampler2DArray uPages;
 uniform bool uTextured;
-uniform int uMode;     // -1: the solid pass; 0-2: the semi-transparent texels of polygons in that blend mode
+// -1: the solid pass; 0-2: the semi-transparent texels of polygons in that blend mode; 3: everything but subtracting
+// texels in one pass, for drawing in the game's order: the alpha is how much of the picture stays under it
+uniform int uMode;
 uniform bool uFlip;    // a mirrored object: the other winding is the front
-// render modes 19 and 8 (objmesh.ts clip): x = 1 to cut, y = the height in model units, z = the side kept (the
-// sign of record[0x16]); the game splits each triangle at the height (800454A4, 8003E940), which keeps exactly the
-// points where (height − y) has that sign
-uniform ivec3 uClip;
 // emitter kinds 4 and 5: the colour and blending go by the side facing the camera. Polygons whose texture has no
 // blend mode (bits 0) are drawn additive from the front, and from behind opaque (kind 4) or subtractive (kind 5);
 // with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
@@ -302,9 +309,8 @@ in vec3 vSplitColor;
 in float vSplitY;
 flat in vec3 vBack;
 in vec3 vColor;
-in float vModelY;
 flat in uint vOneSided;
-in vec2 vUv;
+centroid in vec2 vUv;
 flat in uvec4 vTexture;
 flat in int vBlend;
 out vec4 color;
@@ -319,11 +325,10 @@ void main() {
   bool front = gl_FrontFacing == uFlip;
   if (uKind == 0 ? vOneSided != 0u && !front : uKind == 5 && vOneSided != 0u && vBlend != 0 && !front) discard;
   int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
-  if (uClip.x != 0 && ((float(uClip.y) - vModelY >= 0.0) != (uClip.z >= 0))) discard;
   if (vBlack > 0.9999) discard;
   if (vFlatBlack != 0) {
-    if (uMode != -1) discard; // opaque
-    color = vec4(0.0, 0.0, 0.0, 1.0);
+    if (uMode != -1 && uMode != 3) discard; // opaque
+    color = vec4(0.0, 0.0, 0.0, uMode == 3 ? 0.0 : 1.0);
     return;
   }
   bool semi = false;
@@ -345,6 +350,12 @@ void main() {
     if (px == 0u) discard; // colour 0 is see-through
     semi = blend != 3 && (px & 0x8000u) != 0u; // only texels with the top bit set are blended
     rgb = vec3(px & 31u, (px >> 5) & 31u, (px >> 10) & 31u) / 31.0 * shade * (255.0 / 128.0);
+  }
+  if (uMode == 3) {
+    if (semi && blend == 2) discard;
+    rgb = min(rgb, 1.0);
+    color = !semi ? vec4(rgb, 0.0) : blend == 0 ? vec4(rgb * 0.5, 0.5) : vec4(rgb, 1.0);
+    return;
   }
   if (uMode < 0 ? semi : !semi || blend != uMode) discard;
   color = vec4(min(rgb, 1.0), 1.0);
@@ -395,6 +406,29 @@ interface Gpu {
   buffer: WebGLBuffer;
   table: WebGLTexture;
   groups: WorldMesh["groups"];
+  primitives?: PrimitiveList;
+}
+
+/** The depth whose polygons go in ordering-table slot `slot` (1904 − (SZ1 + SZ2 + SZ3) / 32), within the view's planes. */
+const slotDepth = (slot: number) => Math.max(NEAR + 1, Math.min(FAR * 0.99, slot <= 0 ? FAR : ((1904 - slot) * 32) / 3));
+
+/**
+ * The slot of a polygon whose three depths sum to 0: obj+0x118 + 1904 for models and sprites (8003DC88), obj+0x118 +
+ * 0x800 − H / 2 for text (80018900).
+ */
+const slotBase = (d: ObjectDraw, h: number) => d.order + (d.text ? 0x800 - (h >> 1) : 1904);
+/** A slot as the emitters hold it (8003EBEC-8003EC64, 80018924). */
+const holdSlot = (slot: number) => Math.max(0, Math.min(2047, slot));
+
+/**
+ * Screen-space draws from the back to the front, as the game's ordering table puts them over each other: they lie at
+ * the projection plane (SZ = H), so obj+0x118 alone sets the slot. Those in one slot: the first one added ends on top,
+ * and text is added at once as the objects update, before the queue of models and sprites, which is walked from the
+ * last one queued (see drawOrdered).
+ */
+function screenOrder(draws: ObjectDraw[], h: number): ObjectDraw[] {
+  const slot = (d: ObjectDraw) => holdSlot(slotBase(d, h) - ((3 * h) >> 5));
+  return [...draws.filter((d) => !d.text), ...draws.filter((d) => d.text).reverse()].sort((a, b) => slot(a) - slot(b));
 }
 
 export class WorldView {
@@ -409,6 +443,10 @@ export class WorldView {
   roll = 0;
   speed = 3000; // world units per second
   cameraMode: CameraMode = "free";
+  /** The game page: C does not change the camera. */
+  lockCamera = false;
+  /** Holds the game where it is (the game page's menu); the last frame stays on screen. */
+  frozen = false;
   /** Called when C changes the camera. */
   onModeChange: (() => void) | null = null;
   /**
@@ -459,7 +497,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uClip", "uKind", "uSplit", "uSplitRow", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uSplit", "uSplitRow", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
       "uWaveCam", "uNear", "uPulse", "uLightA", "uLightB"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
@@ -569,7 +607,7 @@ export class WorldView {
     gl.bindVertexArray(null);
     const table = this.texture(gl.TEXTURE_2D);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
-    return { vao, buffer, table, groups: mesh.groups };
+    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives };
   }
 
   private addControls(): void {
@@ -577,7 +615,7 @@ export class WorldView {
     c.tabIndex = 0;
     c.addEventListener("keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.code === "Tab") return;
-      if (e.code === "KeyC" && !e.repeat) {
+      if (e.code === "KeyC" && !e.repeat && !this.lockCamera) {
         this.setCameraMode(CAMERA_MODES[(CAMERA_MODES.indexOf(this.cameraMode) + 1) % CAMERA_MODES.length]);
         this.onModeChange?.();
       }
@@ -738,10 +776,12 @@ export class WorldView {
     requestAnimationFrame(this.frame);
     const seconds = Math.min(0.1, (time - this.lastTime) / 1000);
     this.lastTime = time;
-    this.move(seconds);
-    let frames = 0;
-    for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) frames++;
-    this.follow(frames);
+    if (!this.frozen) {
+      this.move(seconds);
+      let frames = 0;
+      for (this.pending += seconds; this.pending >= FRAME; this.pending -= FRAME) frames++;
+      this.follow(frames);
+    }
     if (this.canvas.clientWidth && this.canvas.clientHeight) this.render();
   };
 
@@ -781,56 +821,83 @@ export class WorldView {
 
   /** The models of the objects the runtime drew this frame; true if Crash was among them. */
   private drawObjects(view: Float32Array, all: ObjectDraw[], reflections: boolean): boolean {
-    const draws = reflections ? all.filter((d) => d.mirror !== null) : all;
+    const h = this.camera?.projection ?? 0x120;
+    const draws = reflections ? all.filter((d) => d.mirror !== null)
+      : [...all.filter((d) => !d.screen), ...screenOrder(all.filter((d) => d.screen), h)];
     if (!draws.length) return false;
     const gl = this.gl;
     const u = this.uniforms;
     gl.uniform1i(u.uModel, 1);
     let crash = false;
     for (const d of draws) {
-      let mesh = this.objectMeshes.get(d.key);
-      if (mesh) this.objectMeshes.delete(d.key);
-      else mesh = this.upload(objectMesh(d, this.layers));
-      this.objectMeshes.set(d.key, mesh);
-      gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
-      gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
-      gl.uniform3i(u.uClip, d.clip ? 1 : 0, d.clip?.[0] ?? 0, d.clip?.[1] ?? 0);
-      gl.uniform1i(u.uKind, d.light ? d.kind : 0);
-      gl.uniform4i(u.uSplit, d.water?.[0] ?? 0, d.water?.[1] ?? 0, d.water?.[2] ?? 0, d.water?.[3] ?? 0);
-      if (d.water?.[0] === 2) gl.uniform3f(u.uSplitRow, d.matrix[1], d.matrix[5], d.matrix[9]);
-      if (d.light) {
-        if (!this.specLoaded && this.player) {
-          // the highlight table (8005C650, 128 bytes), from the executable in the runtime's memory
-          const ram = this.player.runtime.ram;
-          gl.uniform4iv(u.uSpec, Int32Array.from({ length: 128 }, (_, i) => ram.u8at((0x8005c650 + i) | 0)));
-          this.specLoaded = true;
-        }
-        gl.uniform3i(u.uLightRow1, ...d.light.row1);
-        gl.uniform3i(u.uLightRow3, ...d.light.row3);
-        gl.uniform3i(u.uLightFar, ...d.light.far);
-        gl.uniform1i(u.uLightAmount, d.light.amount);
-      }
-      // the reflection: y → H − y in model space
-      const model = reflections ? mul4(d.matrix, new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, d.mirror!, 0, 1])) : d.matrix;
-      if (d.screen) {
-        // screen space: camera-space already, z from the projection distance H (the GTE's TRZ, 800446F0). Its depth
-        // against the world comes from the ordering table only: offset b slots is 32·b / 3 of depth (three SZ / 32)
-        const camera = Float32Array.from(model);
-        camera[14] += this.camera?.projection ?? 0x120;
-        gl.uniform1f(u.uDepthShift, (-32 * d.order) / 3 || 0.001);
-        this.draw(mesh, mul4(this.projection(), camera));
-        gl.uniform1f(u.uDepthShift, 0);
-      } else if (d.facing) {
-        // sprites facing the screen (sprites.ts): the rotation is in camera axes already, the place a world position
-        const { right, up, forward } = this.axes();
-        const p = [0, 1, 2].map((a) => model[12 + a] - this.position[a]);
-        const dot = (v: number[]) => v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
-        const camera = Float32Array.from(model);
-        camera.set([dot(right), dot(up), dot(forward)], 12);
-        this.draw(mesh, mul4(this.projection(), camera));
-      } else this.draw(mesh, mul4(view, model));
+      const mesh = this.objectGpu(d);
+      this.setObject(d, reflections);
+      const matrix = this.objectMatrix(d, view, reflections);
+      // a screen-space object's depth against the world comes from the ordering table only: offset b slots is 32·b / 3
+      // of depth (three SZ / 32)
+      if (d.screen) gl.uniform1f(u.uDepthShift, (-32 * (slotBase(d, h) - 1904)) / 3 || 0.001);
+      this.draw(mesh, matrix);
+      if (d.screen) gl.uniform1f(u.uDepthShift, 0);
       if (d.obj === this.player?.object) crash = true;
     }
+    this.endObjects();
+    return crash;
+  }
+
+  /** The object's mesh, built when it is not kept from an earlier frame. */
+  private objectGpu(d: ObjectDraw): Gpu {
+    let mesh = this.objectMeshes.get(d.key);
+    if (mesh) this.objectMeshes.delete(d.key);
+    else mesh = this.upload(objectMesh(d, this.layers));
+    this.objectMeshes.set(d.key, mesh);
+    return mesh;
+  }
+
+  /** The shader's settings for one object. */
+  private setObject(d: ObjectDraw, reflections: boolean): void {
+    const gl = this.gl;
+    const u = this.uniforms;
+    gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
+    gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
+    gl.uniform1i(u.uKind, d.light ? d.kind : 0);
+    gl.uniform4i(u.uSplit, d.water?.[0] ?? 0, d.water?.[1] ?? 0, d.water?.[2] ?? 0, d.water?.[3] ?? 0);
+    if (d.water?.[0] === 2) gl.uniform3f(u.uSplitRow, d.matrix[1], d.matrix[5], d.matrix[9]);
+    if (d.light) {
+      if (!this.specLoaded && this.player) {
+        // the highlight table (8005C650, 128 bytes), from the executable in the runtime's memory
+        const ram = this.player.runtime.ram;
+        gl.uniform4iv(u.uSpec, Int32Array.from({ length: 128 }, (_, i) => ram.u8at((0x8005c650 + i) | 0)));
+        this.specLoaded = true;
+      }
+      gl.uniform3i(u.uLightRow1, ...d.light.row1);
+      gl.uniform3i(u.uLightRow3, ...d.light.row3);
+      gl.uniform3i(u.uLightFar, ...d.light.far);
+      gl.uniform1i(u.uLightAmount, d.light.amount);
+    }
+  }
+
+  /** Projection, view and the object's own matrix. */
+  private objectMatrix(d: ObjectDraw, view: Float32Array, reflections: boolean): Float32Array {
+    // the reflection: y → H − y in model space
+    const model = reflections ? mul4(d.matrix, new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, d.mirror!, 0, 1])) : d.matrix;
+    if (!d.screen && !d.facing) return mul4(view, model);
+    const camera = Float32Array.from(model);
+    if (d.screen) {
+      // screen space: camera-space already, z from the projection distance H (the GTE's TRZ, 800446F0)
+      camera[14] += this.camera?.projection ?? 0x120;
+    } else {
+      // sprites facing the screen (sprites.ts): the rotation is in camera axes already, the place a world position
+      const { right, up, forward } = this.axes();
+      const p = [0, 1, 2].map((a) => model[12 + a] - this.position[a]);
+      const dot = (v: number[]) => v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
+      camera.set([dot(right), dot(up), dot(forward)], 12);
+    }
+    return mul4(this.projection(), camera);
+  }
+
+  private endObjects(): void {
+    const gl = this.gl;
+    const u = this.uniforms;
     while (this.objectMeshes.size > OBJECT_MESHES) {
       const [key, old] = this.objectMeshes.entries().next().value as [string, Gpu];
       this.release(old);
@@ -838,10 +905,185 @@ export class WorldView {
     }
     gl.uniform1i(u.uModel, 0);
     gl.uniform1i(u.uFlip, 0);
-    gl.uniform3i(u.uClip, 0, 0, 0);
     gl.uniform1i(u.uKind, 0);
     gl.uniform4i(u.uSplit, 0, 0, 0, 0);
-    return crash;
+  }
+
+  private orderBuffer: WebGLBuffer | null = null;
+
+  /**
+   * The objects in the game's own order, for a level that draws no world (the title sequence): its pictures are flat
+   * parts lying almost in one plane, put over each other by their ordering-table offsets (obj+0x118) alone, which a
+   * depth buffer cannot follow. Each polygon goes in slot obj+0x118 + 1904 − (SZ1 + SZ2 + SZ3) / 32, held to 0-2047
+   * (8003EBE8-8003EC64; sprites 80044830; text by a formula of its own), and the slots are drawn from 0 up. A polygon
+   * is linked in front of those already in its slot, so within a slot the first one added ends on top. The order they
+   * are added in: the particle fields (before the objects update), text as each object updates, then the queue of
+   * models and sprites from the last one queued to the first (gool_object_render links each in front: +0x2088;
+   * object_draw_queue_flush 8003DB94 walks it), each one's polygons in its command list's order.
+   */
+  private drawOrdered(view: Float32Array, draws: ObjectDraw[], fields: ParticleField[]): void {
+    const gl = this.gl;
+    const u = this.uniforms;
+    const added = [...draws.filter((d) => d.text), ...draws.filter((d) => !d.text).reverse()];
+    const parts = added.map((d) => ({ d, mesh: this.objectGpu(d), matrix: this.objectMatrix(d, view, false) }));
+    const h = this.camera?.projection ?? 0x120;
+    const items: { slot: number; part: number; k: number }[] = [];
+    parts.forEach(({ d, mesh, matrix: m }, part) => {
+      const list = mesh.primitives;
+      if (!list) return;
+      const base = slotBase(d, h);
+      for (let k = 0; k < list.first.length; k++) {
+        let sum = 0, behind = false;
+        for (let o = 9 * k; o < 9 * k + 9; o += 3) {
+          // the matrix's last row is the depth along the view
+          const z = Math.floor(m[3] * list.points[o] + m[7] * list.points[o + 1] + m[11] * list.points[o + 2] + m[15] + 1e-3);
+          if (z <= 0) behind = true;
+          sum += z;
+        }
+        // the emitters drop a polygon with a vertex at or behind the camera (8003EBD0-8003EBE4)
+        if (!behind) items.push({ slot: holdSlot(base - (sum >> 5)), part, k });
+      }
+    });
+    items.sort((a, b) => a.slot - b.slot || b.part - a.part || b.k - a.k);
+    const indices: number[] = [];
+    const runs: { part: number; slot: number; subtracts: boolean; from: number; count: number }[] = [];
+    // a run ends where a field has to be drawn
+    const cuts = fields.map((f) => f.slot);
+    for (const { slot, part, k } of items) {
+      const list = parts[part].mesh.primitives!;
+      const subtracts = list.subtracts[k] !== 0;
+      let run = runs[runs.length - 1];
+      if (!run || run.part !== part || run.subtracts !== subtracts || cuts.some((c) => run.slot <= c && slot > c)) {
+        run = { part, slot, subtracts, from: indices.length, count: 0 };
+        runs.push(run);
+      }
+      run.slot = slot;
+      for (let v = 0; v < list.count[k]; v++) indices.push(list.first[k] + v);
+      run.count += list.count[k];
+    }
+
+    const waiting = [...fields].sort((a, b) => a.slot - b.slot);
+    const drawFields = (before: number) => {
+      while (waiting.length && waiting[0].slot < before) {
+        this.drawField(waiting.shift()!, false);
+        gl.useProgram(this.program);
+      }
+    };
+    this.orderBuffer ??= gl.createBuffer()!;
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.orderBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(indices), gl.STREAM_DRAW);
+    gl.uniform1i(u.uModel, 1);
+    for (const run of runs) {
+      drawFields(run.slot);
+      const { d, mesh, matrix } = parts[run.part];
+      this.setObject(d, false);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.bindVertexArray(mesh.vao);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.orderBuffer);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, mesh.table);
+      gl.uniformMatrix4fv(u.uMatrix, false, matrix);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
+      gl.uniform1i(u.uMode, 3);
+      gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_INT, run.from * 4);
+      if (run.subtracts) {
+        gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.uniform1i(u.uMode, 2);
+        gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_INT, run.from * 4);
+        gl.blendEquation(gl.FUNC_ADD);
+      }
+    }
+    drawFields(Infinity);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    this.endObjects();
+  }
+
+  private fieldProgram: { program: WebGLProgram; depth: WebGLUniformLocation; vao: WebGLVertexArrayObject; buffer: WebGLBuffer } | null = null;
+
+  /**
+   * A particle field (effects.ts): lines one of the game's pixels wide, both ends included, coloured from end to end
+   * (GPU LINE_G2, and 1×1 dots). With `tested` they go behind whatever is nearer than their ordering-table slot.
+   */
+  private drawField(field: ParticleField, tested: boolean): void {
+    const count = field.lines.length / 6;
+    if (!count) return;
+    const gl = this.gl;
+    if (!this.fieldProgram) {
+      const shader = (type: number, src: string) => {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      };
+      const program = gl.createProgram()!;
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+        layout(location = 0) in vec2 aPixel; layout(location = 1) in vec4 aColor; uniform float uDepth; out vec3 vColor;
+        void main() {
+          vColor = aColor.rgb;
+          gl_Position = vec4(aPixel.x / 256.0 - 1.0, 1.0 - aPixel.y / ${DRAWN_HALF}.0, uDepth, 1.0);
+        }`));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision mediump float; in vec3 vColor; out vec4 color;
+        void main() { color = vec4(vColor, 1.0); }`));
+      gl.linkProgram(program);
+      const vao = gl.createVertexArray()!, buffer = gl.createBuffer()!;
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
+      gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 12, 8);
+      this.fieldProgram = { program, depth: gl.getUniformLocation(program, "uDepth")!, vao, buffer };
+    }
+    const data = new DataView(new ArrayBuffer(count * 6 * 12));
+    let o = 0;
+    const put = (x: number, y: number, c: number) => {
+      data.setFloat32(o, x, true);
+      data.setFloat32(o + 4, y, true);
+      data.setUint32(o + 8, c, true);
+      o += 12;
+    };
+    for (let i = 0; i < count; i++) {
+      let [x0, y0, c0, x1, y1, c1] = field.lines.subarray(6 * i, 6 * i + 6);
+      const flat = Math.abs(x1 - x0) >= Math.abs(y1 - y0);
+      if (flat ? x1 < x0 : y1 < y0) [x0, y0, c0, x1, y1, c1] = [x1, y1, c1, x0, y0, c0];
+      // the strip of pixels along the longer way, one pixel across it
+      const quad = flat
+        ? [[x0, y0, c0], [x0, y0 + 1, c0], [x1 + 1, y1, c1], [x1 + 1, y1 + 1, c1]]
+        : [[x0, y0, c0], [x0 + 1, y0, c0], [x1, y1 + 1, c1], [x1 + 1, y1 + 1, c1]];
+      for (const k of [0, 1, 2, 1, 3, 2]) put(quad[k][0], quad[k][1], quad[k][2]);
+    }
+    const f = slotDepth(field.slot);
+    gl.useProgram(this.fieldProgram.program);
+    gl.uniform1f(this.fieldProgram.depth, (FAR + NEAR) / (FAR - NEAR) + (-2 * FAR * NEAR) / (FAR - NEAR) / f);
+    gl.bindVertexArray(this.fieldProgram.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.fieldProgram.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+    if (tested) gl.enable(gl.DEPTH_TEST);
+    else gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    if (field.blend === null) gl.disable(gl.BLEND);
+    else {
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, field.blend === 0 ? 0.5 : 0.25);
+      gl.blendEquation(field.blend === 2 ? gl.FUNC_REVERSE_SUBTRACT : gl.FUNC_ADD);
+      if (field.blend === 0) gl.blendFunc(gl.CONSTANT_ALPHA, gl.CONSTANT_ALPHA);
+      else if (field.blend === 3) gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE);
+      else gl.blendFunc(gl.ONE, gl.ONE);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, count * 6);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.bindVertexArray(null);
   }
 
   private render(): void {
@@ -914,6 +1156,12 @@ export class WorldView {
     gl.uniform1i(u.uWaveCam, cam8[0] + cam8[1]);
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
     gl.uniform1i(u.uWaveCam, 0);
+    // the stars, rain, snow and dots (effects.ts), for the game camera: those in the last slots go behind the world,
+    // and behind the sky's polygons but for the farthest
+    const fields = game && this.effects ? (this.player?.fields ?? []) : [];
+    const ordered = !!game && !!this.player && !this.player.drawsWorld;
+    for (const f of fields) if (!ordered && f.slot <= 1) this.drawField(f, true);
+    gl.useProgram(this.program);
     if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
     const ram = this.player?.runtime.ram;
     if (ram) gl.uniform3i(u.uDarkCam, ...([0, 1, 2].map((a) => ram.r32((0x800607f4 + 4 * a) | 0) >> 8) as [number, number, number]));
@@ -921,9 +1169,15 @@ export class WorldView {
     const draws = this.objectsShown ? (this.player?.draws() ?? []) : [];
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
     // floor's solid texels hide them and its see-through ones blend over them
-    this.drawObjects(matrix, draws, true);
+    if (!ordered) this.drawObjects(matrix, draws, true);
     for (const world of shown) if (!world.sky) this.draw(world, matrix);
-    const crash = this.drawObjects(matrix, draws, false);
+    let crash = false;
+    if (ordered) this.drawOrdered(matrix, draws, fields);
+    else {
+      crash = this.drawObjects(matrix, draws, false);
+      for (const f of fields) if (f.slot > 1) this.drawField(f, true);
+      gl.useProgram(this.program);
+    }
     // the stand-in marks where Crash is when nothing else does: no scripts running, or objects switched off (when the
     // scripts run and draw nothing for him, as in the title level, the game shows nothing either)
     if (this.camera && this.cameraMode !== "free" && this.marker && !crash && (!this.player || !this.objectsShown)) {

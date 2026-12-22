@@ -81,6 +81,8 @@ for (const f of files) {
   // in the intro (1C) Crash waits in WillC state 132 (its code in WilsC) through the cutscenes, until the script puts
   // him at home and saves record 0 there (command 0, checkpoint_save)
   for (let i = 0; i < 3000 && ram.r32(crash + 0x1c) === 132; i++) frame();
+  // a new game's warp room (02) holds him in state 66 while the first hologram plays (CHeOC state 7)
+  for (let i = 0; i < 1500 && hex === "02" && ram.r32(crash + 0x1c) !== 1; i++) frame();
   const recZone = ram.r32(RECORD0 + 0x24);
   if (!recZone) bad("record 0 has no zone");
 

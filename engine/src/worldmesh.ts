@@ -26,6 +26,19 @@ export interface WorldMesh {
   /** End markers left out (scenery.ts, oddPolygon), and textures whose page is not in the level. */
   skipped: number;
   missingPages: number;
+  /** Object meshes: each of the game's polygons, in the order its emitters add them (see PrimitiveList). */
+  primitives?: PrimitiveList;
+}
+
+/** An object's polygons for drawing in the game's own order (worldview.ts drawOrdered). */
+export interface PrimitiveList {
+  /** First vertex and vertex count (a triangle 3, a sprite's or glyph's quad 6) of each. */
+  first: Uint32Array;
+  count: Uint8Array;
+  /** The three vertices whose depths pick the ordering-table slot, x y z each. */
+  points: Float32Array;
+  /** 1: its texels may subtract from the picture (blend mode 2). */
+  subtracts: Uint8Array;
 }
 
 /**

@@ -12,6 +12,7 @@ import type { GameCamera } from "./gamecamera.ts";
 import type { AudioMessage } from "./audio/host.ts";
 import type { CardPort } from "./memcard.ts";
 import { objectDraws, type ObjectDraw } from "./objmesh.ts";
+import { particleFields, stepEffects, type EffectSettings, type ParticleField } from "./effects.ts";
 
 /** The pad's held-word bits (pad_update 800158E0). */
 export const PAD = {
@@ -172,7 +173,7 @@ export class Player {
     held: number,
     zoneEid: number | null,
     steerYaw: number,
-    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][]; zone?: { worlds: number[] } | null } | null = null,
+    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][]; effectSettings?: () => EffectSettings; projection?: number; zone?: { worlds: number[] } | null } | null = null,
     gameMode: number | null = null,
   ): void {
     if (!this.obj) return;
@@ -188,6 +189,9 @@ export class Player {
         rt.ram.w32((0x800607f4 | 0) + 4 * a, camera.position[a]);
         rt.ram.w32((0x80060800 | 0) + 4 * a, camera.rotation[a]);
       }
+      // camera_set_path's projection distance H (80060884, property 0x130), for what projects points itself: the
+      // scripts' vector sub-op 1 (FUN_8001ED60), text, the stars
+      if (camera.projection !== undefined) rt.ram.w32(0x80060884 | 0, camera.projection);
       // camera_setup_matrices goes on (80017F48-80018150):
       // - SetGeomOffset (8004EFE8) with the screen shake g[2] (8006CB78) >> 8 added down, kept for this frame's
       //   projections; then, unless paused, the shake swings to the other side one step smaller (n > 0: 1 − n, n < 0:
@@ -210,6 +214,10 @@ export class Player {
       rt.ram.w32(0x80060938 | 0, rt.cos(yaw) >> 4);
       // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
       for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
+      if (camera.effectSettings) {
+        stepEffects(rt.ram, rt.ram.r32(0x80062ad8 | 0), camera.effectSettings(), rt.paused, rt.ram.r32(G.updateMask));
+        this.fields = particleFields(rt.ram, rt, rt.ram.r32(G.updateMask));
+      }
       // under flags 0x800004 and 0x100 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50
       // (80062A60 / A64), camera-relative in world units as (y & 0xFFFE) << 16 | x and z; far away (0x80008000,
       // −0x8000) without. 0x100's setup comes second and also leaves 8006CC48's far while 8006CC4C >> 8 is 0
@@ -230,6 +238,7 @@ export class Player {
     }
     rt.physics.setPad(held);
     rt.frame();
+    if (this.camera) this.camera.clockStep = rt.clockStep;
   }
 
   /**
@@ -249,9 +258,10 @@ export class Player {
     return !this.obj || (this.rt.ram.r32(G.updateMask) & 2) !== 0;
   }
 
-  /** main_loop's pause, at the top of the frame (see GoolRuntime.pauseCheck). */
+  /** main_loop's pause, at the top of the frame, then a waiting demo's start (see GoolRuntime). */
   pauseCheck(): void {
     if (this.obj) this.rt.pauseCheck();
+    if (this.obj) this.rt.demoStart();
   }
 
   /** g_paused (8005F180): only the pause screen and objects flagged to run through it update. */
@@ -306,6 +316,9 @@ export class Player {
   draws(): ObjectDraw[] {
     return objectDraws(this.rt.ram, this.nsf, this.rt.drawn, (what) => this.rt.count(what));
   }
+
+  /** The stars, rain, snow and dots of this frame (effects.ts), drawn by main_loop before the objects update. */
+  fields: ParticleField[] = [];
 
   /** What camera_update follows (80026CA0): Crash's position, or 8006CD70 while g_updateMask has 0x20000. */
   cameraTarget(): number[] {

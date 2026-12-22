@@ -17,6 +17,7 @@
 import { entryName, type Nsf } from "./nsf.ts";
 import { propertyCount, propertyFind, propertyGet, propertyList, type PropertyList } from "./entity.ts";
 import { isqrt, type Trig } from "./trig.ts";
+import type { EffectSettings } from "./effects.ts";
 
 export interface Item {
   bytes: Uint8Array;
@@ -225,6 +226,7 @@ export class GameCamera {
   projection = 0x120;
   private blend = { on: false, start: 0, from: [0, 0, 0] }; // 8005B9C4 / 8005B9C8 / 8005B9D0
   private vsync = 0; // g_vsyncTicks
+  clockStep = 0x22; // the last frame's step of it (a demo plays its recorded clock)
   private readonly requests: number[][] = []; // 8005BA58, at most 8
   private gateMask = 0; // 8005B9E4
   // the words 8005B9E8..8005BA10 messages 0x500-0x800 write (0x500 / 0x600 three words per index; their ranges
@@ -318,7 +320,7 @@ export class GameCamera {
    * has 0x20000), with the pad's held buttons (80069948).
    */
   update(target: number[], held = 0): void {
-    this.vsync += 0x22; // frame_end's step when the counter is not read (not verified for real frames)
+    this.vsync += this.clockStep;
     // the zone flags 80062AD8, which camera_setup_matrices (FUN_80020A24) set from where the camera was last frame:
     // with 0x400 (the boss levels' openings, level 1C) the buttons 0xE0 send message 0 with 0x8000 and event 0x4300
     const flags = this.zoneFlags();
@@ -1294,6 +1296,12 @@ export class GameCamera {
     if (flags & 0x800004) mode = 10;
     out.push([0x80062acc | 0, mode]);
     return out;
+  }
+
+  /** What FUN_80020A24 reads for the streaks (zone flag 0x10) and the dots (0x400000): see effects.ts. */
+  effectSettings(): EffectSettings {
+    const read = (id: number, mode: number) => (this.settings ? find(this.settings, id, this.progress, 0, mode)?.values ?? null : null);
+    return { streaks: read(0x1b5, 3), colors: read(0x1b6, 0), dots: read(0x2aa, 3) };
   }
 
   /** The game's sine (table 8005BCB0) at 0, 64, ..., 1024: the 16 steps of a quarter turn the water wave uses. */

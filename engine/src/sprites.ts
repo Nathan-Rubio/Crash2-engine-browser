@@ -53,11 +53,20 @@ export function flatMesh(quads: FlatQuad[], layer: number | undefined): WorldMes
   const data = new ArrayBuffer(count * WORLD_STRIDE);
   const out = new DataView(data);
   const groups: [number, number][] = [];
+  const primitives = {
+    first: new Uint32Array(quads.length),
+    count: new Uint8Array(quads.length).fill(6),
+    // the slot comes from corners A, B and C (80044830, 8004380C, FUN_800186D8)
+    points: Float32Array.from(quads.flatMap((q) => [0, 1, 2].flatMap((c) => [q.corners[2 * c], q.corners[2 * c + 1], 0]))),
+    subtracts: new Uint8Array(quads.length),
+  };
   let v = 0;
-  for (const bucket of buckets) {
+  for (const [g, bucket] of buckets.entries()) {
     groups.push([v, bucket.length * 6]);
     for (const i of bucket) {
       const q = quads[i];
+      primitives.first[i] = v;
+      primitives.subtracts[i] = Number(g === 2);
       // triangles A B C and B D C, as the GPU splits a quad
       for (const corner of [0, 1, 2, 1, 3, 2]) {
         const o = v++ * WORLD_STRIDE;
@@ -78,7 +87,7 @@ export function flatMesh(quads: FlatQuad[], layer: number | undefined): WorldMes
   }
   const table = new Uint32Array(Math.max(1, Math.ceil(words.length / 1024)) * 1024);
   table.set(words);
-  return { data, groups, table, polygons: count / 3, skipped: 0, missingPages: layer === undefined ? 1 : 0 };
+  return { data, groups, table, polygons: count / 3, skipped: 0, missingPages: layer === undefined ? 1 : 0, primitives };
 }
 
 /** A TPAG word of a record: the EID, or (once entry_ref_resolve 80014260 ran) its NSD record [address, EID]. */
@@ -395,10 +404,10 @@ function textDraws(ram: Ram, obj: number, rec: number, frame: number, shift: num
   if (box && box[0] <= box[2] && ram.r32(font + 0x80)) {
     const word = ram.r32(font + 0x80);
     const [l, b, r, t] = [box[0] - 100, box[1], box[2] + 100, box[3]];
-    out.push(flatDraw(ram, obj, [{ corners: [l, t, r, t, l, b, r, b], colors: [word, word, word, word].map((v) => v & 0xffffff),
-      code: word >>> 24, texture: textureAt(ram, font + 0x84), flash: false }], tpag, matrix, screen, !screen, order - 10, none));
+    out.push({ text: true, ...flatDraw(ram, obj, [{ corners: [l, t, r, t, l, b, r, b], colors: [word, word, word, word].map((v) => v & 0xffffff),
+      code: word >>> 24, texture: textureAt(ram, font + 0x84), flash: false }], tpag, matrix, screen, !screen, order - 10, none) });
   }
-  if (quads.length) out.push(flatDraw(ram, obj, quads, tpag, matrix, screen, !screen, order, none));
+  if (quads.length) out.push({ text: true, ...flatDraw(ram, obj, quads, tpag, matrix, screen, !screen, order, none) });
   return out;
 }
 

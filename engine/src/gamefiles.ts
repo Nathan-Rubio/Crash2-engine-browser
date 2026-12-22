@@ -1,7 +1,8 @@
 // The game files the game page plays from, kept in the browser's own storage (IndexedDB) after they are read out of the
 // player's disc image once. They never leave the computer.
 
-const DB = "nsf-engine-game";
+// the Crash 1 engine's game page (same site, so the same storage) keeps its files in "nsf-engine-game"
+const DB = "crash2-engine-game";
 const STORE = "files";
 
 function open(): Promise<IDBDatabase> {

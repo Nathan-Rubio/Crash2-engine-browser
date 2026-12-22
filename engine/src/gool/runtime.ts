@@ -10,7 +10,7 @@
 import { NULL_EID, entryName, type Nsf } from "../nsf.ts";
 import { headerOffset, expectedSize } from "../nsd.ts";
 import { Ram, SCRATCHPAD } from "../ram.ts";
-import { ObjectPhysics } from "./physics.ts";
+import { ObjectPhysics, P } from "./physics.ts";
 import { SolidObjects, pointInBox, boxesOverlap } from "./solids.ts";
 import { R3000, R, NativeFault } from "./r3000.ts";
 import { cameraMatrix, cameraRelative, gteRotate, gteRtps, screenSetup } from "./gte.ts";
@@ -106,6 +106,21 @@ export interface LevelCarry {
   memory: Uint8Array;
   reload: boolean;
 }
+/** Demo playback: 8006CD14 0 none, 2 playing, 3 waiting (the pad reads nothing), 4 ending. */
+const DEMO = {
+  mode: 0x8006cd14 | 0, // GOOL g[105]
+  pending: 0x8005f388 | 0, // g_pendingDemo: the PBAK entry to start
+  data: 0x8005f3d8 | 0, // its item
+  at: 0x8005f374 | 0, // the next record
+  caption: 0x8006cca0 | 0, // GOOL g[76]: the caption object
+};
+const NO_ENTRY = 0x6396347f;
+/**
+ * The clock's step over a level load, in ticks (0x22 a frame): the time the console takes to read the level. How long
+ * varies with the disc; what matters is that it is more than the few frames scripts wait as they start (the HUD
+ * counters' 5: the intro 1C stops their updates two frames in, and they have to have hidden themselves by then).
+ */
+const LOAD_STEP = 2000;
 const SP = {
   flags: 0x1f800048, // gool_op_event_result leaves the interpreter flags here
   timer: 0x1f800050,
@@ -244,6 +259,8 @@ export class GoolRuntime {
     ram.w32(0x80062adc | 0, 3);
     this.physics = new ObjectPhysics(this);
     this.solids = new SolidObjects(this, this.physics);
+    // zdat_level_start's demo part comes before level_preload_common_gool, whose fade in depends on g_gameMode
+    this.demoPick();
     this.preloadCommon();
   }
 
@@ -603,8 +620,8 @@ export class GoolRuntime {
    * zdat_level_start (8001F9C4): the spawn record the level starts from (g_spawnIndex 8006CD7C), written there and
    * returned with the camera progress to start at.
    * - In the warp room (level 2): record 4 while g[90] (8006CCD8) has 1; else the level Crash came from, g[89]
-   *   (8006CCD4) or, when that is 99, g[20] (8006CBC0), shifted down 8 (99, a new game, too: the shift is in a branch's
-   *   delay slot), a few levels mapped to others (the bosses, by g[27] 8006CBDC's bits and g[10] 8006CB98 = 0x300),
+   *   (8006CCD4) or, when that is 99, g[20] (8006CBC0), shifted down 8 (99, a new game, stays 99: 8001FAA8 branches
+   *   past the shift), a few levels mapped to others (the bosses, by g[27] 8006CBDC's bits and g[10] 8006CB98 = 0x300),
    *   looked up in the table at 8005B914: its position + 1 is the record; not in it, record 3.
    * - Elsewhere the index stays as set (scripts set it, g[131], before a level switch).
    * - An index past the last record is 0.
@@ -622,7 +639,8 @@ export class GoolRuntime {
         index = 1;
         let level = ram.r32(0x8006ccd4 | 0);
         if (level === 99) level = ram.r32(0x8006cbc0 | 0);
-        level >>= 8;
+        // 99, no level, stays 99 (the branch at 8001FAA8 skips the shift) and is in no table: record 3
+        if (level !== 99) level >>= 8;
         const bits = ram.r32(0x8006cbdc | 0), boss = ram.r32(0x8006cb98 | 0) === 0x300;
         // the jump table at 800102EC (levels 3 to 0x27)
         if (level === 3) level = bits & 8 || boss ? 0xd : 0x21;
@@ -1243,9 +1261,9 @@ export class GoolRuntime {
   /** One game frame of object updates. */
   frame(): void {
     const ram = this.ram;
-    ram.w32(G.frameCount, ram.r32(G.frameCount) + 1); // g_frameCount = clock / 0x22, one per frame
-    // gool_scratchpad_setup 80019F08: dt (the previous frame's, 0x22 in the fixed 60 Hz step) clamped to 0x66
-    ram.w32(SP.dt, 0x22);
+    ram.w32(G.frameCount, Math.floor((this.clock >>> 0) / 0x22)); // gool_update_all: g_curFrame+0xC / 0x22
+    // gool_scratchpad_setup 80019F08: dt (the previous frame's: 0x22, or what a demo recorded) clamped to 0x66
+    ram.w32(SP.dt, Math.min(ram.r32(ram.r32(P.prevFrame) + 0x14) >>> 0, 0x66));
     ram.w32(SP.timer, ram.r32(G.gameTimer));
     ram.w32(SP.globals, G.globals);
     for (let i = 0; i < 0x4f; i++) ram.w32(SP.tableCopy + 4 * i, ram.r32(G.opcodeTable + 4 * i));
@@ -1264,10 +1282,122 @@ export class GoolRuntime {
       }
     }
     this.frameEnd();
+    this.demoReady = true;
   }
 
-  /** g_frameCount when the game paused: main_loop puts the clock back to it when the pause screen has closed. */
+  /**
+   * The frame clock (g_curFrame+0xC, from g_vsyncTicks): 0x22 on each frame, or in a demo what was recorded.
+   * `clockStep` is the last frame's step, for the camera's own copy.
+   */
+  private clock = 0x22;
+  clockStep = 0x22;
+  private prevClock = 0; // g_prevFrame+0xC
+  /** The clock when the game paused: main_loop puts it back when the pause screen has closed. */
   private pausedClock = 0;
+
+  /** Whether a frame has run: main_loop looks for a demo before its level switch, so a new level's starts a frame late. */
+  private demoReady = false;
+
+  /**
+   * zdat_level_start's last part (8001FC74): no demo; with g_gameMode 0x600 (the title left alone) FUN_8002FE58 picks
+   * one of the level's PBAK entries (type 0x13, "pb" + a random number below their count + the level + "B") into
+   * g_pendingDemo (8005F388), with 800675AC = -1 (nothing drawn) and 8006CD14 = 3 (the pad reads nothing). A level
+   * without one (the title, coming back from a demo) gets g_gameMode 0, except the warp room.
+   */
+  private demoPick(): void {
+    const ram = this.ram;
+    ram.w32(DEMO.mode, 0);
+    ram.w32(DEMO.pending, NO_ENTRY);
+    if (ram.r32(P.gameMode) !== 0x600) return;
+    const demos = [...this.nsf.entries.values()].filter((e) => e.type === 0x13);
+    if (!demos.length) {
+      if (ram.r32(G.levelId) !== 2) ram.w32(P.gameMode, 0);
+      return;
+    }
+    const digit = String(this.sound.randomBelow(demos.length));
+    const demo = demos.find((e) => entryName(e.eid)[2] === digit);
+    if (!demo) throw new Error(`demo ${digit} of this level is missing`);
+    ram.w32(DEMO.pending, demo.eid);
+    ram.w32(0x800675ac | 0, -1);
+    ram.w32(DEMO.mode, 3);
+  }
+
+  /**
+   * demo_start (8002FDCC), from main_loop once there is a player: the recording's item at 8005F3D8, the blinking
+   * caption (DispC subtype 8, at 0, 0x6400, which keeps itself in g[76] 8006CCA0), then FUN_8002FCF8: mode 2, the
+   * read position 8005F374 at the first record, 8005F220 = its random seed, g_gameTimer, the clock, the player's box
+   * and the checkpoint record (at +0x10) it was recorded from.
+   * The item: records (+0), seed (+4), level (+8), g_gameTimer (+0xC), checkpoint record (+0x10, 0x1060 bytes), clock
+   * (+0x1070), box (+0x1074), the first dt (+0x108C), then per frame the clock and the held buttons (+0x1090).
+   */
+  demoStart(): void {
+    const ram = this.ram;
+    const player = ram.r32(G.player);
+    if (!this.demoReady || !player || ram.r32(DEMO.pending) === NO_ENTRY) return;
+    ram.w32(0x800675ac | 0, 0);
+    const base = ram.r32(this.resolve(DEMO.pending) + 0x10);
+    ram.w32(DEMO.pending, NO_ENTRY);
+    ram.w32(DEMO.data, base);
+    const argv = this.scratch(2);
+    ram.w32(argv, 0);
+    ram.w32(argv + 4, 0x6400);
+    this.spawn(G.objectLists + 8, 4, 8, 2, argv, true);
+    this.releaseScratch(2);
+    ram.w32(DEMO.mode, 2);
+    ram.w32(DEMO.at, base + 0x1090);
+    ram.w32(0x8005f220 | 0, ram.r32(base + 4));
+    ram.w32(G.gameTimer, ram.r32(base + 0xc));
+    this.clock = ram.r32(base + 0x1070);
+    const data = ram.r32(player + 8);
+    for (let i = 0; i < 6; i++) ram.w32(data + 0x30 + 4 * i, ram.r32(base + 0x1074 + 4 * i));
+    ram.w32(CK.override, -1);
+    this.checkpointRestore(base + 0x10);
+    ram.w32(CK.restores, 0);
+    ram.w32(0x8006cbf0 | 0, 0);
+  }
+
+  /**
+   * The pad routine's demo part (FUN_800158E0, pad 0; `held` is what the real pad holds): the held buttons to use.
+   * - 2, playing: the next record's (the first one also sets the frame's dt). A button of 0x9F0 pressed on the real
+   *   pad, or the last record, ends it: 4, with g_updateMaskNext & 0xFFFF6FF5 (camera, objects and timer stop) and the
+   *   screen fading out.
+   * - 4, ending: once the screen is black, event 0xE00 to the caption (argument: whether it ran to its end), which
+   *   asks for the title, g_updateMaskNext = 0x108 and 3.
+   * - 3: nothing held.
+   */
+  demoPad(held: number, connected: boolean): number {
+    const ram = this.ram;
+    const mode = ram.r32(DEMO.mode);
+    if (mode === 3) return 0;
+    const base = ram.r32(DEMO.data);
+    const end = base + 0x1090 + 8 * ram.r32(base);
+    const caption = ram.r32(DEMO.caption);
+    if (mode === 2) {
+      const at = ram.r32(DEMO.at);
+      if (at === base + 0x1090) ram.w32(ram.r32(P.prevFrame) + 0x14, ram.r32(base + 0x108c));
+      ram.w32(DEMO.at, at + 8);
+      if ((held & 0x9f0 && connected) || at + 8 >= end) {
+        ram.w32(DEMO.mode, caption ? 4 : 0);
+        if (caption) {
+          ram.w32(G.updateMaskNext, ram.r32(G.updateMaskNext) & 0xffff6ff5);
+          if (ram.r32(CK.fade) === 0) ram.w32(CK.fade, -0x100);
+        }
+      }
+      return ram.r32(at + 4);
+    }
+    if (mode === 4 && (ram.r32(CK.fade) + 1) >>> 0 < 2) {
+      if (!caption) ram.w32(DEMO.mode, 0);
+      else {
+        const argv = this.scratch(1);
+        ram.w32(argv, ram.r32(DEMO.at) < end ? 0 : 1);
+        this.sendEvent(0, caption, 0xe00, 1, argv);
+        this.releaseScratch(1);
+        ram.w32(G.updateMaskNext, 0x108);
+        ram.w32(DEMO.mode, 3);
+      }
+    }
+    return held;
+  }
 
   /** g_paused (8005F180). */
   get paused(): boolean {
@@ -1298,7 +1428,7 @@ export class GoolRuntime {
       ram.w32(G.paused, 0);
       if (pauseObject === 0) {
         ram.w32(SND.pauseSignal, -1);
-        ram.w32(G.frameCount, this.pausedClock);
+        this.clock = this.pausedClock;
       } else {
         const argv = this.scratch(1);
         ram.w32(argv, 0);
@@ -1317,7 +1447,7 @@ export class GoolRuntime {
         ram.w32(SND.pauseSignal, 0);
         return;
       }
-      this.pausedClock = ram.r32(G.frameCount);
+      this.pausedClock = this.clock;
       ram.w32(SND.pauseSignal, 1);
     }
   }
@@ -1381,6 +1511,15 @@ export class GoolRuntime {
     // the memory card manager's step (FUN_800345C8) while g_updateMask has 0x200000 (CardC sets it); the game also
     // adds 0x22 to g_vsyncTicks then, which nothing here reads
     if (mask & 0x200000) this.card.update();
+    // the clock: a demo's recorded one (8005F374), and the frame's dt from it (FUN_80016F04: 0x11, 0x22 or 0x33, longer
+    // steps as they are). The clock runs on while a level loads, so the first frame's step is long. dt counts from
+    // g_prevFrame, which stays the frame from before the load while 800675AC counts the frames not drawn
+    const last = this.clock;
+    if (ram.r32(0x800675ac | 0) === 0) this.prevClock = last;
+    this.clock = ram.r32(DEMO.mode) === 2 ? ram.r32(ram.r32(DEMO.at)) : (last + (this.demoReady ? 0x22 : LOAD_STEP)) | 0;
+    this.clockStep = (this.clock - last) | 0;
+    const step = (this.clock - this.prevClock) | 0;
+    ram.w32(ram.r32(P.prevFrame) + 0x14, step < 0 ? 0x22 : step < 19 ? 0x11 : step < 36 ? 0x22 : step < 53 ? 0x33 : step);
     // 800675AC counts the frames left before frame_end draws again after a level switch (2); once at 0, with
     // g_updateMask 0x40000 FUN_8002706C copies the full-screen stream's picture (VRAM x 0, y 264, its width x 240)
     // into the frame being drawn, under everything DrawOTag then draws (8004C644)

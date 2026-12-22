@@ -11,7 +11,7 @@
 // sprites.ts as flat quads with their own texture records (`quads`).
 import { entryName, type Nsf } from "./nsf.ts";
 import type { Ram } from "./ram.ts";
-import { commandTexture, decodeModelFrame, modelHeader, type DecodedFrame } from "./objmodel.ts";
+import { commandTexture, decodeModelFrame, modelHeader, type ModelTriangle } from "./objmodel.ts";
 import { reachableRecords, type Scenery } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import { isqrt } from "./trig.ts";
@@ -40,9 +40,8 @@ export interface ObjectDraw {
   kind: number;
   /**
    * Modes 19 and 8 (and the prep 80043310 they share): a cut at a model-space height. level = (record[0x15] −
-   * obj.y·16) / scale y (800437D8), and only the part of each polygon where level − y has the sign of record[0x16]
-   * is drawn (the clip emitter 800454A4 splits each triangle at the height, 8003E940, and 80045878 keeps a piece when
-   * (level − y) xor record[0x16] >= 0). Null for the other modes.
+   * obj.y·16) / scale y (800437D8), side = record[0x16]; the mesh is built already cut (cutTriangles). Null for the
+   * other modes.
    */
   clip: [level: number, side: number] | null;
   /**
@@ -79,6 +78,11 @@ export interface ObjectDraw {
    * the camera's rotation out, so they face the screen, and text away from the HUD.
    */
   facing?: boolean;
+  /**
+   * Text (animation kind 4): put in the ordering table at once, while the objects update, so before every queued
+   * object, and by a slot of its own: obj+0x118 + 0x800 − H / 2 − ΣSZ / 32 (FUN_800186D8).
+   */
+  text?: boolean;
 }
 
 /**
@@ -341,7 +345,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     }
     out.push({
       obj,
-      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}`,
+      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}${clip ? `:cut${mode}:${clip}` : ""}`,
       model: model.items,
       frame: svtx.items[fi],
       next: ni === fi ? null : svtx.items[ni],
@@ -361,8 +365,67 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
   return out;
 }
 
+/** A corner made by a cut: on the edge from corner `from` to corner `to`, `t` / 65536 of the way (texture coordinates). */
+interface CutCorner { from: number; to: number; t: number }
+/** A triangle, or a piece of one; `corners` when it was cut, `shifted` when mode 8 moves it 3 pixels to the right. */
+interface Piece extends ModelTriangle { corners?: CutCorner[]; shifted?: boolean }
+
+/**
+ * Render modes 19 (800454A4) and 8 (8003E4FC): every triangle that crosses the height is split into three at it. d =
+ * level − y sorts the corners by sign; the two new corners are at y = level with x, z and the texture coordinates
+ * between the edge's ends (8003E940, 16.16), and their colour is white (8003EA08-8003EA18), which makes the cut glow.
+ * Each piece goes by the d of one of its old corners, xor the side: mode 19 draws it only when that is >= 0
+ * (80045878); mode 8 draws them all, those with >= 0 at 3/4 of their colours and 3 pixels to the right (8003EA1C).
+ */
+export function cutTriangles(triangles: ModelTriangle[], mode: number, level: number, side: number): Piece[] {
+  const out: Piece[] = [];
+  for (const t of triangles) {
+    const d = [0, 1, 2].map((c) => level - t.positions[3 * c + 1]);
+    const send = (corners: CutCorner[], colors: number[], positions: number[], by: number) => {
+      const marked = d[by] < 0 === side < 0;
+      if (mode === 19) {
+        if (marked) out.push({ positions, colors, command: t.command, corners });
+        return;
+      }
+      const dim = (c: number) => ((c >>> 1) & 0x7f7f7f) + ((c >>> 2) & 0x3f3f3f);
+      out.push({ positions, colors: marked ? colors.map(dim) : colors, command: t.command, corners, shifted: marked });
+    };
+    const old = (c: number) => ({ at: { from: c, to: c, t: 0 }, color: t.colors[c], p: t.positions.slice(3 * c, 3 * c + 3) });
+    const between = (from: number, to: number) => {
+      const p = old(from).p, q = old(to).p;
+      const f = Math.trunc(((level - p[1]) * 65536) / (q[1] - p[1]));
+      const mix = (a: number) => p[a] + Math.floor(((q[a] - p[a]) * f) / 65536);
+      return { at: { from, to, t: f }, color: 0xffffff, p: [mix(0), level, mix(2)] };
+    };
+    type Corner = ReturnType<typeof old>;
+    const piece = (a: Corner, b: Corner, c: Corner, by: number, third = c.color) =>
+      send([a.at, b.at, c.at], [a.color, b.color, third], [...a.p, ...b.p, ...c.p], by);
+    const [A, B, C] = [old(0), old(1), old(2)];
+    const [a, b, c] = d.map((v) => v < 0);
+    if (a === b && b === c) piece(A, B, C, 0);
+    else if (b === c) {
+      const ab = between(0, 1), ac = between(0, 2);
+      // mode 19 does not load the new corner's colour for this piece (8004555C-80045578): it keeps C's
+      piece(B, C, ab, 1, mode === 19 ? C.color : ab.color);
+      piece(C, ac, ab, 2);
+      piece(ac, A, ab, 0);
+    } else if (a === c) {
+      const ab = between(0, 1), cb = between(2, 1);
+      piece(C, A, ab, 0);
+      piece(cb, C, ab, 2);
+      piece(B, cb, ab, 1);
+    } else {
+      const ac = between(0, 2), bc = between(1, 2);
+      piece(A, B, ac, 0);
+      piece(B, bc, ac, 1);
+      piece(bc, C, ac, 2);
+    }
+  }
+  return out;
+}
+
 /** A frame's triangles in the world's vertex format, with its own table (animation words and texture records). */
-export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layers: Map<number, number>, lit = false): WorldMesh {
+export function buildModelMesh(model: Uint8Array[], decoded: { triangles: Piece[] }, layers: Map<number, number>, lit = false): WorldMesh {
   const header = modelHeader(model[0]);
   const texItem = model[3] ?? new Uint8Array(0);
   const records = Math.min(header.textureCount, Math.floor(texItem.length / 12));
@@ -413,11 +476,15 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
   const data = new ArrayBuffer(count * WORLD_STRIDE);
   const out = new DataView(data);
   const groups: [number, number][] = [];
+  const firsts = new Int32Array(decoded.triangles.length).fill(-1);
+  const mayTakeAway = new Uint8Array(decoded.triangles.length);
   let v = 0;
-  for (const bucket of buckets) {
+  for (const [g, bucket] of buckets.entries()) {
     groups.push([v, bucket.length * 3]);
     for (const i of bucket) {
       const t = decoded.triangles[i];
+      firsts[i] = v;
+      mayTakeAway[i] = Number(g === 2 || g === 4);
       const texture = commandTexture(t.command);
       const flags = (t.command & 0x01000000 ? NO_FLASH : 0) | (t.command & 0x10000000 ? ONE_SIDED : 0);
       // bit 29 swaps the winding; the side the emitter keeps (NCLIP) then comes out clockwise in GL (worldview.ts)
@@ -434,17 +501,32 @@ export function buildModelMesh(model: Uint8Array[], decoded: DecodedFrame, layer
         out.setUint8(o + 13, (c >>> 8) & 0xff);
         out.setUint8(o + 14, (c >>> 16) & 0xff);
         out.setUint8(o + 15, 255);
-        out.setUint32(o + 28, ((texture & 0xfff) | (corner << 12) | flags) >>> 0, true);
+        const cut = t.corners?.[corner];
+        out.setUint32(o + 28, ((texture & 0xfff) | ((cut ? cut.from : corner) << 12) | flags) >>> 0, true);
+        // aFirst for models: the other end of a cut edge and how far toward it, and mode 8's pieces that are moved
+        if (cut) {
+          out.setFloat32(o + 32, cut.to, true);
+          out.setFloat32(o + 36, cut.t / 65536, true);
+          out.setFloat32(o + 40, Number(!!t.shifted), true);
+        }
       }
     }
   }
   const table = new Uint32Array(Math.max(1, Math.ceil(words.length / 1024)) * 1024);
   table.set(words);
-  return { data, groups, table, polygons: count / 3, skipped, missingPages };
+  const kept = [...firsts.keys()].filter((i) => firsts[i] >= 0);
+  const primitives = {
+    first: Uint32Array.from(kept, (i) => firsts[i]),
+    count: new Uint8Array(kept.length).fill(3),
+    points: Float32Array.from(kept.flatMap((i) => [...decoded.triangles[i].positions])),
+    subtracts: Uint8Array.from(kept, (i) => mayTakeAway[i]),
+  };
+  return { data, groups, table, polygons: count / 3, skipped, missingPages, primitives };
 }
 
 /** A frame decoded and built (or a sprite's or text's quads), for the view's mesh cache. */
 export function objectMesh(d: ObjectDraw, layers: Map<number, number>): WorldMesh {
   if (d.quads) return flatMesh(d.quads, layers.get(d.tpag ?? 0));
-  return buildModelMesh(d.model, decodeModelFrame(d.model, d.frame, d.next), layers, d.light !== null);
+  const decoded = decodeModelFrame(d.model, d.frame, d.next);
+  return buildModelMesh(d.model, d.clip ? { triangles: cutTriangles(decoded.triangles, d.mode, ...d.clip) } : decoded, layers, d.light !== null);
 }

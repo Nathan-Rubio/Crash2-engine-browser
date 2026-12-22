@@ -52,7 +52,8 @@ export class ObjectPhysics {
     const frame = ram.alloc(0x40);
     ram.w32(frame + 0x14, 0x22);
     ram.w32(P.prevFrame, frame);
-    ram.w32(P.gameMode, 0x100);
+    // (0x600, the title's request for a demo, is read when the level starts)
+    if (ram.r32(P.gameMode) !== 0x600) ram.w32(P.gameMode, 0x100);
     // two pads, the first one a connected digital pad with nothing pressed, the second one absent
     ram.w32(P.padCount, 2);
     for (let i = 0; i < 2; i++) {
@@ -103,7 +104,7 @@ export class ObjectPhysics {
         const raw = ram.u16(p + PAD.raw);
         w(PAD.held, ~((raw >> 8) | ((raw & 0xff) << 8)) & 0xffff);
       }
-      if (i === 0 && ram.r32(P.demoMode) !== 0) this.rt.count("pad: demo playback (800158E0)");
+      if (i === 0 && ram.r32(P.demoMode) !== 0) w(PAD.held, this.rt.demoPad(r(PAD.held), ram.u8at(p + PAD.status) === 0));
       if (i === 1) {
         ram.w32(P.pad1Held, r(PAD.held));
         w(PAD.magnitude, 0);

@@ -3,10 +3,10 @@
 //   node test/levelchange.ts <extracted folder> [script]
 // Runs a script of steps: `boot XX` opens level XX as the game's first level (game_globals_init), `run N` runs N
 // frames, `press B N` holds pad bits B for N frames; whenever the level asks for another one, it is opened at once
-// with what the old one carries. The default script plays the warp room's start (level 02: X closes the memory card
-// menu, which asks for level 02 again), the title (level 3C: Start after its intro opens the game's intro, level 1C,
-// whose X skips to the warp room) and the intro played to its end (Crash at home, playing). `expect XX` checks the
-// level by then, with Crash playing. Checks:
+// with what the old one carries. The default script plays a new game's warp room (level 02, spawn record 3: the first
+// hologram holds Crash in state 66, then lets him go), the title's LOAD GAME (level 3C to 02 at the save pad, record
+// 4), its NEW GAME (Start after its intro opens the game's intro, level 1C, whose X skips to the warp room, record 3) and the intro played to its end (Crash at home, playing). `expect XX` checks the
+// level by then, with Crash playing; `record N` the spawn record, `state N` Crash's GOOL state. Checks:
 // - no script faults; each switch opens a level that exists, with g_nextLevelId −1 after it
 // - the lasting globals survive a switch (the GOOL globals g[0]..g[160] other than the ones nsf_open / zdat_level_start
 //   / FUN_8002F228 set), and the box records (80069718)
@@ -48,6 +48,9 @@ const bad = (what: string) => {
   if (problems < 20) say(`PROBLEM: ${what}`);
 };
 
+/** The spawn record of the level opened last (g_spawnIndex; the game sets it back to 0 once the level runs). */
+let record = -1;
+
 interface Level {
   id: number;
   nsf: Nsf;
@@ -70,6 +73,7 @@ function open(id: number, carry: LevelCarry | null): Level | null {
   const ram = player.runtime.ram;
   if (ram.r32(G.nextLevelId) !== -1) bad(`level ${hex(id)}: g_nextLevelId ${ram.r32(G.nextLevelId)} after the switch`);
   const scripts = new Set(player.runtime.objects().map((o) => entryName(player.runtime.entryOf(o))));
+  record = ram.r32(G.spawnIndex);
   console.log(`level ${hex(id)} opened${carry ? (carry.reload ? " (reload)" : " by a switch") : " at boot"}: spawn record ${ram.r32(G.spawnIndex)}, ${player.info()}; scripts ${[...scripts].join(" ")}`);
   return { id, nsf, cam, player };
 }
@@ -121,8 +125,9 @@ const step = (held: number) => {
   frames++;
 };
 
-const steps = (script ?? "boot 02; run 200; press cross 3; run 200; press cross 3; run 100; expect 02; " +
-  "boot 3C; run 1500; press start 3; run 200; press cross 3; run 30; expect 02; boot 1C; run 2400; expect 1C")
+const steps = (script ?? "boot 02; record 3; run 200; state 66; run 1000; state 1; expect 02; " +
+  "boot 3C; run 860; press start 3; run 60; press down 2; run 20; press cross 3; run 160; expect 02; record 4; " +
+  "boot 3C; run 1500; press start 3; run 200; press cross 3; run 30; expect 02; record 3; run 200; state 66; boot 1C; run 2400; expect 1C")
   .split(";").map((s) => s.trim().split(/\s+/));
 for (const [what, a, b] of steps) {
   if (what === "boot") {
@@ -134,6 +139,10 @@ for (const [what, a, b] of steps) {
     if (!level || level.id !== parseInt(a, 16)) bad(`expected level ${a}, in ${level ? hex(level.id) : "none"}`);
     else if (level.player.object && (!level.player.alive || level.player.runtime.ram.r32(level.player.object + 0x1c) === 132))
       bad(`level ${a}: Crash not playing (${level.player.info()})`);
+  } else if (what === "record" || what === "state") {
+    const ram = level?.player.runtime.ram;
+    const got = !ram ? -1 : what === "record" ? record : ram.r32(level!.player.object + 0x1c);
+    if (got !== Number(a)) bad(`expected ${what} ${a}, got ${got}`);
   } else if (what === "press") {
     const bits = a.split("+").reduce((m, k) => m | (PAD[k as keyof typeof PAD] ?? Number(k)), 0);
     for (let i = 0; i < Number(b); i++) step(bits);

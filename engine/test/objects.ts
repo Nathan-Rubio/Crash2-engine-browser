@@ -11,7 +11,7 @@
 //    mode 12 its mirror height, every emitter kind 4 / 5 draw its light rows (a draw kind whose transform loads them);
 //    lit meshes build too. Mode 6 draws (objects in water) are counted by how their water level was taken (model or
 //    world height, or none when the object is wholly above it). Counts the render modes (obj+0x121) and emitter
-//    kinds (obj+0x122) not ported yet (mode 8; kinds 1, 2), and the matrix builders that are not.
+//    kinds (obj+0x122) not ported yet (kinds 1, 2), and the matrix builders that are not.
 // 3. Sprites and text (animation kinds 2, 5, 4; src/sprites.ts) are counted apart: each gives quads whose mesh builds
 //    with its TPAG in the level, corners finite, and a matrix that is not all zero; what sprites.ts leaves undrawn is
 //    counted.
@@ -19,7 +19,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { decodeModelFrame, modelHeader } from "../src/objmodel.ts";
-import { buildModelMesh, objectDraws } from "../src/objmesh.ts";
+import { buildModelMesh, cutTriangles, objectDraws } from "../src/objmesh.ts";
 import { flatMesh } from "../src/sprites.ts";
 import { Player, PAD } from "../src/player.ts";
 import { levelId, spawns } from "../src/nsd.ts";
@@ -51,6 +51,7 @@ const bad = (what: string) => {
   if (problems <= 40) console.log("PROBLEM " + what);
 };
 const modes = new Map<string, number>();
+const cuts = new Map<number, number>();
 const water = new Map<string, number>();
 const dark: number[] = [];
 const missing = new Map<string, number>();
@@ -139,8 +140,8 @@ for (const f of files) {
       if (d.obj === player.object) crash++;
       const key = `mode ${d.mode} kind ${d.kind}`;
       kinds.add(key);
-      // ported: modes 1, 6, 10, 12, 19; kinds 0, 3 (kind 0 with an off-screen cull), 4, 5
-      if (![1, 6, 10, 12, 19].includes(d.mode) || ![0, 3, 4, 5].includes(d.kind)) modes.set(key, (modes.get(key) ?? 0) + 1);
+      // ported: modes 1, 6, 8, 10, 12, 19; kinds 0, 3 (kind 0 with an off-screen cull), 4, 5
+      if (![1, 6, 8, 10, 12, 19].includes(d.mode) || ![0, 3, 4, 5].includes(d.kind)) modes.set(key, (modes.get(key) ?? 0) + 1);
       if (d.mode === 10 && (d.flash[0] || d.flash[1] || d.flash[2] || d.flash[3] < 0 || d.flash[3] > 1)) bad(`${id} ${d.key}: mode 10 flash ${d.flash.join(" ")}`);
       if (d.mode === 10) dark.push(d.flash[3]);
       if (d.mode === 6) {
@@ -148,7 +149,7 @@ for (const f of files) {
         water.set(w, (water.get(w) ?? 0) + 1);
         if (d.water && ![1, 2].includes(d.water[0])) bad(`${id} ${d.key}: mode 6 water space ${d.water[0]}`);
       }
-      if (d.mode === 19 && !d.clip) bad(`${id} ${d.key}: mode 19 without a cut height`);
+      if ((d.mode === 19 || d.mode === 8) && !d.clip) bad(`${id} ${d.key}: mode ${d.mode} without a cut height`);
       if (d.mode === 12 && d.mirror === null) bad(`${id} ${d.key}: mode 12 without a mirror height`);
       if ((d.kind === 4 || d.kind === 5) && !d.light) bad(`${id} ${d.key}: kind ${d.kind} without light rows (draw kind ${rt.ram.u8at(d.obj + 0x120)})`);
       const m = d.matrix;
@@ -158,7 +159,18 @@ for (const f of files) {
       const decoded = decodeModelFrame(d.model, d.frame, d.next);
       const real = decoded.problems.filter((p) => !p.includes("header says"));
       if (real.length) bad(`${id} ${d.key}: ${real.slice(0, 2).join("; ")}`);
-      const mesh = buildModelMesh(d.model, decoded, layers, d.light !== null);
+      const triangles = d.clip ? cutTriangles(decoded.triangles, d.mode, ...d.clip) : decoded.triangles;
+      if (d.clip) {
+        // no piece crosses the height, and mode 19 keeps one side of it only
+        const [level, side] = d.clip;
+        for (const t of triangles) {
+          const s = [1, 4, 7].map((k) => Math.sign(level - t.positions[k]));
+          if (s.includes(1) && s.includes(-1)) bad(`${id} ${d.key}: a piece crosses the height ${level}`);
+          if (d.mode === 19 && s.includes(side < 0 ? 1 : -1)) bad(`${id} ${d.key}: mode 19 kept the wrong side of ${level}`);
+        }
+        cuts.set(d.mode, (cuts.get(d.mode) ?? 0) + Number(triangles.length !== decoded.triangles.length));
+      }
+      const mesh = buildModelMesh(d.model, { triangles }, layers, d.light !== null);
       if (mesh.missingPages) bad(`${id} ${d.key}: ${mesh.missingPages} texture pages not in the level`);
       if (mesh.skipped) bad(`${id} ${d.key}: ${mesh.skipped} triangles with textures out of range`);
     }
@@ -177,6 +189,7 @@ for (const f of files) {
 console.log(`\n${frames} animation frames decoded (${triangles} triangles); ${drawnTotal} object draws, Crash drawn in ${levelsWithCrash} levels`);
 console.log(`${flatTotal} sprite / text draws; not drawn as the game does:`, flatMissing.size ? [...flatMissing].map(([k, v]) => `${k} x${v}`).join("; ") : "none");
 if (dark.length) console.log(`mode 10 draws: ${dark.length}, toward black by ${dark.filter((a) => a >= 1).length} fully, ${dark.filter((a) => a > 0 && a < 1).length} partly, ${dark.filter((a) => a <= 0).length} not at all`);
+console.log("meshes cut at a height:", [...cuts].map(([k, v]) => `mode ${k}: ${v}`).join("; "));
 console.log("mode 6 draws by water level:", [...water].map(([k, v]) => `${k}: ${v}`).join("; "));
 console.log("render modes / emitter kinds not ported yet:", modes.size ? [...modes].map(([k, v]) => `${k}: ${v}`).join("; ") : "none");
 if (missing.size) console.log("matrix builders not ported:", [...missing].map(([k, v]) => `${k} x${v}`).join("; "));

@@ -1,18 +1,14 @@
 import { AudioOutput } from "./audio/output.ts";
 import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.ts";
 import { LEVEL_NAMES } from "./levels.ts";
-import { GameCamera, readZones } from "./gamecamera.ts";
-import { Player } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { Trig } from "./trig.ts";
 import { CardPort } from "./memcard.ts";
 import { entityName, findProperty, pathPoint, PROP, propertyInt, propertyList, rowValues, zoneItems, zoneOrigin } from "./entity.ts";
 import { entryCount, entryTable, findEntry, goolMap, headerWord3, levelEid, levelId, spawns } from "./nsd.ts";
 import { entryName, loadNsf, NULL_EID, TYPES, type Nsf } from "./nsf.ts";
-import { decodeScenery, type Scenery } from "./scenery.ts";
-import { CRASH2_CARD_KEY, downloadCard, insertCard, storedCard } from "./session.ts";
+import { CRASH2_CARD_KEY, downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
 import { pagePreview } from "./texture.ts";
-import { buildWorldMesh } from "./worldmesh.ts";
 import { WorldView, type CameraMode } from "./worldview.ts";
 
 interface LevelFiles {
@@ -151,11 +147,7 @@ function entityTable(nsd: Uint8Array, nsf: Nsf): HTMLElement[] {
   return [heading, table];
 }
 
-/**
- * Builds the 3D view of a level from its WGEO entries and returns a line about it for the status bar. Sky domes
- * (header +0xC = 1) are drawn around the camera; every other world at its origin. The camera starts at the first
- * spawn record (NSD), where entity_spawn puts Crash.
- */
+/** Starts a level in the 3D view (made the first time) and returns a line about it for the status bar. */
 function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string {
   if (!view) {
     view = new WorldView($<HTMLCanvasElement>("view"));
@@ -174,42 +166,15 @@ function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string 
     // for checks from the browser console during development
     if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view, audio });
   }
-  const pages = [...nsf.textures.values()];
-  const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
-  const worlds = new Map<number, { mesh: ReturnType<typeof buildWorldMesh>; sky: boolean }>();
-  let skies = 0, polygons = 0, skipped = 0, missing = 0;
-  for (const e of nsf.entries.values()) {
-    if (e.type !== 3) continue;
-    const s: Scenery = decodeScenery(e.items);
-    const mesh = buildWorldMesh([s], layers);
-    worlds.set(e.eid, { mesh, sky: s.sky });
-    skies += Number(s.sky);
-    polygons += mesh.polygons;
-    skipped += mesh.skipped;
-    missing += mesh.missingPages;
-  }
-  const spawn = spawns(nsd)[0];
-  const start: [number, number, number] = spawn ? [spawn.x / 256, spawn.y / 256, spawn.z / 256] : [0, 0, 0];
-  let camera: GameCamera | null = null;
-  if (trig && spawn) {
-    camera = new GameCamera(readZones(nsf), trig, levelId(nsd));
-    if (!camera.start(spawn.zone, spawn.path)) camera = null;
-  }
-  let player: Player | null = null;
-  // the level's sound starts with its runtime (nsf_open); without one, the last level's stops
-  audio.post({ t: "reset" });
-  if (camera && program) {
-    player = new Player(nsf, nsd, program, camera, carry, audio.post, memoryCard);
-    if (!player.alive) player = null;
-  }
-  view.load({ worlds, pages, start, camera, player, layers });
+  const level = startLevel(view, nsf, nsd, program, trig, carry, audio, memoryCard);
   view.textured = $<HTMLInputElement>("textured").checked;
   view.effects = $<HTMLInputElement>("effects").checked;
-  setCamera(camera ? cameraChoice : "free");
-  return `${worlds.size - skies} worlds and ${skies} sky domes, ${polygons} polygons` +
-    (skipped ? ` (${skipped} end markers left out)` : "") + (missing ? `, ${missing} texture pages missing` : "") +
-    (camera ? "" : trig ? "; no camera path at the start" : "; give SCUS_941.54 too for the game camera") +
-    (camera && !player ? "; no player entity, the white box stands in for Crash" : "");
+  setCamera(level.camera ? cameraChoice : "free");
+  return `${level.worlds} worlds and ${level.skies} sky domes, ${level.polygons} polygons` +
+    (level.skipped ? ` (${level.skipped} end markers left out)` : "") +
+    (level.missing ? `, ${level.missing} texture pages missing` : "") +
+    (level.camera ? "" : trig ? "; no camera path at the start" : "; give SCUS_941.54 too for the game camera") +
+    (level.camera && !level.player ? "; no player entity, the white box stands in for Crash" : "");
 }
 
 /** Marks the level's button and shows it; `note` goes after the status line once it is loaded. */

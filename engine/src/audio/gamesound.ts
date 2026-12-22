@@ -339,7 +339,7 @@ export class GameSound {
   }
 
   /** FUN_80031578(n): the game's random number below n. */
-  private randomBelow(n: number): number {
+  randomBelow(n: number): number {
     const ram = this.ram;
     const seed = (Math.imul(ram.r32(SND.random), 0x41c64e6d) + 0x3039) >>> 0;
     ram.w32(SND.random, seed);

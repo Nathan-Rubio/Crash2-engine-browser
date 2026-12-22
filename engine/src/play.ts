@@ -1,13 +1,13 @@
 // The game page: just the game, from the boot screens on, played from files read out of the player's own disc image.
 import { AudioOutput } from "./audio/output.ts";
-import { checkGame, Disc, wantedFile } from "./disc.ts";
-import { readExe, type ExeTables } from "./exe.ts";
+import { checkGame, Disc, EXE_NAME, wantedFile } from "./disc.ts";
 import { forget, keepStored, readStored, store, storedNames } from "./gamefiles.ts";
-import { CardDriver } from "./memcard.ts";
+import type { LevelCarry } from "./gool/runtime.ts";
+import { CardPort } from "./memcard.ts";
 import { loadNsf } from "./nsf.ts";
-import { downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
-import { Viewer } from "./viewer.ts";
-import type { Gool } from "./vm.ts";
+import { CRASH2_CARD_KEY, downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
+import { Trig } from "./trig.ts";
+import { WorldView } from "./worldview.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>("view");
@@ -17,14 +17,16 @@ const progress = $<HTMLProgressElement>("progress");
 
 /** Written last when a disc image has been read, so a half-finished copy is never played from. */
 const COMPLETE = "_COMPLETE";
-const TITLE_LEVEL = 0x19;
-const VOLUME_KEY = "nsf-engine.volume";
+/** The level the game boots on: main (800117BC) calls main_loop(0x3C), the logos and the title. */
+const BOOT_LEVEL = 0x3c;
+const VOLUME_KEY = "crash2-engine.volume";
 
 const audio = new AudioOutput();
-const memoryCard = new CardDriver(storedCard());
-let viewer: Viewer | null = null;
-let exeTables: ExeTables | null = null;
-let running: Gool | null = null;
+const memoryCard = new CardPort(storedCard(CRASH2_CARD_KEY));
+let view: WorldView | null = null;
+/** The game's program and its sine table, from the stored files. */
+let program: Uint8Array | null = null;
+let trig: Trig | null = null;
 let playing = false;
 let request = 0;
 
@@ -53,7 +55,7 @@ async function importDisc(files: File[]): Promise<void> {
     const problem = await checkGame(disc, all);
     if (problem) throw new Error(problem);
     const wanted = all.filter((f) => wantedFile(f.name));
-    if (!wanted.some((f) => f.name.toUpperCase() === levelName(TITLE_LEVEL, "NSF"))) throw new Error("the disc image has no level files");
+    if (!wanted.some((f) => f.name.toUpperCase() === levelName(BOOT_LEVEL, "NSF"))) throw new Error("the disc image has no level files");
     await forget();
     const total = wanted.reduce((n, f) => n + f.size, 0);
     let read = 0;
@@ -71,7 +73,7 @@ async function importDisc(files: File[]): Promise<void> {
   } catch (err) {
     progress.hidden = true;
     const text = err instanceof Error ? err.message : String(err);
-    const full = /quota|space/i.test(text) ? "The browser has no room for the game files (about 220 MB). Free some space and try again." : text;
+    const full = /quota|space/i.test(text) ? "The browser has no room for the game files (about 160 MB). Free some space and try again." : text;
     say(setupStatus, `Could not use ${image.name}: ${full}`, true);
   } finally {
     $<HTMLButtonElement>("pick").disabled = false;
@@ -89,28 +91,33 @@ $<HTMLInputElement>("disc").addEventListener("change", (e) => {
 // ---- playing ----------------------------------------------------------------------------------------------------
 
 async function showReady(): Promise<void> {
-  const exe = await readStored("SCUS_949.00");
-  exeTables = exe ? readExe(exe) : null;
+  program = await readStored(EXE_NAME);
+  if (!program) throw new Error("the game's program is missing from the stored files; open the disc image again");
+  trig = new Trig(program);
   setup.hidden = true;
   ready.hidden = false;
   $("start").focus();
 }
 
-/** Starts a level from the stored files; `carried` = the globals of the level before (null: a new game). */
-async function play(id: number, carried: Int32Array | null): Promise<void> {
+/** Starts a level from the stored files; `carry` = what the level before left (null: the game boots). */
+async function play(id: number, carry: LevelCarry | null): Promise<void> {
   const mine = ++request;
   const slow = setTimeout(() => (loading.hidden = false), 300);
   try {
     const [nsf, nsd] = await Promise.all([readStored(levelName(id, "NSF")), readStored(levelName(id, "NSD"))]);
     if (mine !== request) return;
     if (!nsf || !nsd) throw new Error(`level ${id.toString(16).toUpperCase()} is missing from the stored game files`);
-    if (!viewer) {
-      viewer = new Viewer(canvas);
-      viewer.lockCamera = true;
-      viewer.onLevelRequest = (next) => void play(next, running?.globalWords() ?? null);
+    if (!view) {
+      view = new WorldView(canvas);
+      view.lockCamera = true;
+      // main_loop's level switch: the view waits until the next level is in
+      view.onLevelChange = (next, left) => void play(next, left);
+      // for checks from the browser console during development
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) Object.assign(globalThis, { worldView: view, audio });
     }
-    running = startLevel(viewer, id, loadNsf(nsf), nsd, carried, exeTables, audio, memoryCard).vm;
-    viewer.setCameraMode("game");
+    const level = startLevel(view, loadNsf(nsf), nsd, program, trig, carry, audio, memoryCard);
+    if (!level.player) throw new Error(`level ${id.toString(16).toUpperCase()} could not start`);
+    view.setCameraMode("game");
   } catch (err) {
     openMenu();
     say(menuStatus, `${err instanceof Error ? err.message : err}. Try "Forget the game files" and open the disc image again.`, true);
@@ -125,7 +132,7 @@ $("start").addEventListener("click", () => {
   playing = true;
   void audio.start();
   canvas.focus();
-  void play(TITLE_LEVEL, null);
+  void play(BOOT_LEVEL, null);
 });
 
 // ---- the menu ---------------------------------------------------------------------------------------------------
@@ -133,7 +140,7 @@ $("start").addEventListener("click", () => {
 function openMenu(): void {
   if (!playing || !menu.hidden) return;
   menu.hidden = false;
-  if (viewer) viewer.frozen = true;
+  if (view) view.frozen = true;
   audio.paused = true;
   say(menuStatus, "");
   $("resume").focus();
@@ -142,7 +149,7 @@ function openMenu(): void {
 function closeMenu(): void {
   if (menu.hidden) return;
   menu.hidden = true;
-  if (viewer) viewer.frozen = false;
+  if (view) view.frozen = false;
   audio.paused = false;
   canvas.focus();
 }
@@ -196,11 +203,11 @@ $<HTMLInputElement>("cardFile").addEventListener("change", async (e) => {
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  const problem = insertCard(memoryCard, new Uint8Array(await file.arrayBuffer()));
+  const problem = insertCard(memoryCard, new Uint8Array(await file.arrayBuffer()), CRASH2_CARD_KEY);
   if (problem) say(menuStatus, `${file.name} is ${problem}.`, true);
   else say(menuStatus, `${file.name} is in the memory card slot.`);
 });
-$("cardSave").addEventListener("click", () => downloadCard(memoryCard, "crash-memory-card.mcd"));
+$("cardSave").addEventListener("click", () => downloadCard(memoryCard, "crash2-memory-card.mcd"));
 
 $("forget").addEventListener("click", async () => {
   if (!confirm("Forget the game files? You will need to open the disc image again. Your memory card stays.")) return;
@@ -211,10 +218,15 @@ $("forget").addEventListener("click", async () => {
 // ---- start ------------------------------------------------------------------------------------------------------
 
 async function boot(): Promise<void> {
-  if ((await storedNames()).includes(COMPLETE)) await showReady();
-  else {
-    setup.hidden = false;
-    $("pick").focus();
+  if ((await storedNames()).includes(COMPLETE)) {
+    try {
+      await showReady();
+      return;
+    } catch (err) {
+      say(setupStatus, `The stored game files cannot be used: ${err instanceof Error ? err.message : err}`, true);
+    }
   }
+  setup.hidden = false;
+  $("pick").focus();
 }
 void boot();
