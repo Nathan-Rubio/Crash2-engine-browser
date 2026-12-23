@@ -21,6 +21,11 @@ export const PAD = {
   l1: 0x04, r1: 0x08, l2: 0x01, r2: 0x02, start: 0x0800, select: 0x0100,
 };
 
+/** FUN_80016C58: the projection distance with the picture `n` steps (0-8, g[73]) shrunk; 2/3 of it at 8. */
+export function shrunkProjection(h: number, n: number): number {
+  return h - Math.trunc(h / 24) * n;
+}
+
 export class Player {
   private readonly nsf: Nsf;
   private readonly nsd: Uint8Array;
@@ -191,7 +196,8 @@ export class Player {
       }
       // camera_set_path's projection distance H (80060884, property 0x130), for what projects points itself: the
       // scripts' vector sub-op 1 (FUN_8001ED60), text, the stars
-      if (camera.projection !== undefined) rt.ram.w32(0x80060884 | 0, camera.projection);
+      // (FUN_80016C58 makes it smaller while the pause screen shrinks the picture)
+      if (camera.projection !== undefined) rt.ram.w32(0x80060884 | 0, shrunkProjection(camera.projection, rt.nextShift));
       // camera_setup_matrices goes on (80017F48-80018150):
       // - SetGeomOffset (8004EFE8) with the screen shake g[2] (8006CB78) >> 8 added down, kept for this frame's
       //   projections; then, unless paused, the shake swings to the other side one step smaller (n > 0: 1 − n, n < 0:
@@ -242,11 +248,11 @@ export class Player {
   }
 
   /**
-   * Whether main_loop draws the world this frame (80011B70: g_updateMask & 1, else only ot_clear 8003BC5C). The title
+   * Whether main_loop drew the world in the last frame (80011B70: g_updateMask & 1, else only ot_clear 8003BC5C). The title
    * level's script (TitOC state 0) clears the bit, so its two placeholder polygons are never seen.
    */
   get drawsWorld(): boolean {
-    return (this.rt.ram.r32(G.updateMask) & 1) !== 0;
+    return this.rt.worldDrawn;
   }
 
   /**
@@ -295,6 +301,12 @@ export class Player {
   /** The fade frame_end drew (FUN_80016B08): 0 none, else the level (0-255) subtracted, or added when `adds`. */
   get fade(): { shade: number; adds: boolean } {
     return { shade: this.rt.fadeShade, adds: this.rt.fadeAdds };
+  }
+
+  /** How the last frame's picture was drawn: the pause's shrink and whether the background was filled (GoolRuntime). */
+  get picture(): { shift: number; cover: number; filled: boolean; fillsNext: boolean } {
+    const rt = this.rt;
+    return { shift: rt.pictureShift, cover: rt.pictureCover, filled: rt.backgroundFilled, fillsNext: rt.fillsNext };
   }
 
   /** The spawn queue (for the tests). */

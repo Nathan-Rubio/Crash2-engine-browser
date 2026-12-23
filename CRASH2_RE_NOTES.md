@@ -305,6 +305,19 @@ event `0xF2000002`), `main_loop(0x3C)`, `system_shutdown` (800157A0).
      level with Crash: 32 pause and unpause (Crash and g_gameTimer stand, the clock is put back); the intro (1C)
      refuses (8006CC98 = 0) and the warp room has no g_player in that test. In the browser (0A): the screen shows,
      Start closes it, and Warp Room asks for level 02.
+     **The pause's picture** (2026-12-22): the level stays visible, small, at the top left. State 18 counts g[73]
+     (8006CC94) up to 8 a step a frame with the world still drawn; frame_end's FUN_80016C58(g[73], the last frame's,
+     gp+88) moves the next frame's drawing offset by −floor(100n / 8), −floor(60n / 8) pixels (of 512 x 240), makes
+     its projection distance 80060884 = H − trunc(H / 24) · n (2/3 at 8), and blacks out x >= 512 − 25n, y >= 240 −
+     15n and x < 9n / 8 of this frame, over everything. The background's split line also goes up 15 lines a step
+     (800166A0). Then the script clears g_updateMask 1 (world) and 0x2000: without 0x2000 frame_end does not fill the
+     background (80016598), so nothing clears the screen and the last small picture stays under the panels in both
+     draw buffers. State 19 does it backwards. Engine: `GoolRuntime.pictureShift / nextShift / pictureCover /
+     backgroundFilled`, `shrunkProjection` (player.ts), and in `worldview.ts` the offset and distance in the
+     projection, the black rectangles, and copies of the last pictures (keepPicture / drawKept: a frame without a fill
+     goes over the one of two frames before). Only the game camera does this. The world is now drawn by the mask the
+     frame ran with (`worldDrawn`); it used the next frame's, which dropped the world from the last small picture.
+     No level runs without 0x2000 in its first 900 frames; the pause and the scripts' g[4] = 0x20 do.
    - Three empty debug hooks (80011E80/88/90, `jr ra`) around the frame.
    - `demo_start?` (8002FDCC) when `g_pendingDemo?` (8005F388) is set (spawns type 4 subtype 8).
    - Level switch: `g_nextLevelId` (8005F3F0) != -1, or game mode 0x200/0x300/0x400 (prints "dead", next = 0x3B):
@@ -1749,6 +1762,19 @@ ObjectDraw.water (`objmesh.ts`), the shader picks the shifted colour where (leve
 that is the same as the game's split, the colours being interpolated linearly either way. In `test/objects.ts`' 300
 frames on the water levels, 1,934 draws took the model-space level and none the world-space one (the turned
 objects in 0A, 0D and 23 were above the water then), so the world-space way is not checked against a real draw.
+
+**Wading: mud and sewer water** (2026-12-22). The draw also tells the scripts who is in the water: 8004378C sets
+status bit 0x800000 (obj+0xA8; $gp is the object in the draw code) for modes 8, 19 and mode 6 cut by the level, and
+80043778 clears it for modes 1, 10, 12, 14 and mode 6 above the level. The draw queue is flushed after all objects
+updated (8003DB94), so scripts see the bit a frame later. PartC state 25 (subtype 7, spawned by WillC while g[0] = 30
+and others) waits for it on Crash, with zone flag 2 (g[119] = 8006CD4C), puts itself at the water level g[118]
+(8006CD48) and, when Crash stands under it and the zone has flag 0x100000, sends him event 0x12: WilaC's states 7
+(stand), 8 (step in), 9 (walk) and 10 (crouch), whose state flag 0x8000000 picks speed table 8005B8DC (top speed 300000
+instead of 700000). Without the bit for 3 frames it sets his status 0x1000000 and he leaves the state. In Turtle Woods
+(1E) the mud is in zones 06, 19, 32 and 33_uZ (flags 0x10001B); 0A, 0D and 23 have the same states. Ported in
+`src/gool/water.ts` (`markInWater`, run before frame_end); before, nothing set the bit and Crash ran through mud at full
+speed. `test/mud.ts` runs into 1E's first mud and out. 1E's demo stays alive with it but ends elsewhere (39072, 148384
+instead of 37768, 145000); it touches the same fruit either way, so it does not tell which is right.
 
 **Mode 10 and world renderer 0x800004: the dark levels** (zone flag 0x800004 (on the disc bit 4): levels 07, 0C, 25,
 27). FUN_80020A24 sets the object default mode 80062ACC = 10, the world renderer 80044A70 and two light points from the

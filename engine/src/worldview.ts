@@ -12,7 +12,7 @@
 import { LOD_SHIFTS } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type PrimitiveList, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
-import { PAD, type Player } from "./player.ts";
+import { PAD, type Player, shrunkProjection } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { objectMesh, type ObjectDraw } from "./objmesh.ts";
 import { listedTriangles, type DrawLists } from "./slst.ts";
@@ -534,6 +534,7 @@ export class WorldView {
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, 512, 128, 1, gl.RED_INTEGER, gl.UNSIGNED_BYTE, page.subarray(0, 0x10000));
     });
     this.start = level.start;
+    this.gameFrame += 3; // the last level's pictures are not drawn over
     this.toStart();
   }
 
@@ -742,11 +743,17 @@ export class WorldView {
       if (this.player) {
         this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
         this.target.splice(0, 3, ...this.player.position());
+        this.gameFrame++;
+        // a picture the next frames are drawn over (no background fill: the pause screen) has to be drawn
+        const { filled, fillsNext } = this.player.picture;
+        if (this.cameraMode === "game" && i + 1 < frames && !(filled && fillsNext)) {
+          this.fromGameCamera(cam);
+          this.render();
+        }
       }
     }
     if (this.cameraMode === "game") {
-      cam.position.forEach((v, i) => (this.position[i] = v / 256));
-      [this.pitch, this.yaw, this.roll] = cam.rotation.map((a) => ((((a << 20) >> 20)) / 2048) * Math.PI);
+      this.fromGameCamera(cam);
       return;
     }
     this.pitch = Math.max(-1.4, Math.min(0.3, this.pitch));
@@ -754,9 +761,33 @@ export class WorldView {
     for (let i = 0; i < 3; i++) this.position[i] = this.target[i] / 256 + (i === 1 ? CHASE_HEIGHT : 0) - forward[i] * CHASE_DISTANCE;
   }
 
+  private fromGameCamera(cam: GameCamera): void {
+    cam.position.forEach((v, i) => (this.position[i] = v / 256));
+    [this.pitch, this.yaw, this.roll] = cam.rotation.map((a) => ((((a << 20) >> 20)) / 2048) * Math.PI);
+  }
+
   /** Focal length (vertical, for a 4:3 view): the game camera's H / 192, else 50 degrees. */
   private focal(): number {
-    return this.cameraMode === "game" && this.camera ? this.camera.projection / 192 : FOCAL;
+    return this.cameraMode === "game" && this.camera ? this.distance() / 192 : FOCAL;
+  }
+
+  /** How far the pause has shrunk the picture being drawn (g[73], FUN_80016C58): the game camera's only. */
+  private shift(): number {
+    return this.cameraMode === "game" && this.camera && this.player ? this.player.picture.shift : 0;
+  }
+
+  /** The projection distance H the frame was drawn with (80060884). */
+  private distance(): number {
+    return shrunkProjection(this.camera?.projection ?? 0x120, this.shift());
+  }
+
+  /**
+   * FUN_80016C58's drawing offset, 12.5 pixels left and 7.5 up a step (of 512 x 240, rounded down), as fractions of
+   * the half picture.
+   */
+  private offset(): [number, number] {
+    const n = this.shift();
+    return [-Math.floor((100 * n) / 8) / 256, Math.floor((60 * n) / 8) / DRAWN_HALF];
   }
 
   /** Projection times view; `eye` is the zero vector for the sky, which stays centred on the camera. */
@@ -765,7 +796,8 @@ export class WorldView {
     const f = this.focal();
     const a = (FAR + NEAR) / (FAR - NEAR);
     const b = (-2 * FAR * NEAR) / (FAR - NEAR);
-    return new Float32Array([(f * 3) / 4, 0, 0, 0, 0, (f * SCREEN_HALF) / DRAWN_HALF, 0, 0, 0, 0, a, 1, 0, 0, b, 0]);
+    const [dx, dy] = this.offset();
+    return new Float32Array([(f * 3) / 4, 0, 0, 0, 0, (f * SCREEN_HALF) / DRAWN_HALF, 0, 0, dx, dy, a, 1, 0, 0, b, 0]);
   }
 
   private matrix(eye: number[]): Float32Array {
@@ -779,6 +811,11 @@ export class WorldView {
     const m = new Float32Array(16);
     for (let i = 0; i < 3; i++) m.set([right[i] * sx, up[i] * fy, forward[i] * a, forward[i]], i * 4);
     m.set([-dot(right) * sx, -dot(up) * fy, -dot(forward) * a + b, -dot(forward)], 12);
+    const [dx, dy] = this.offset();
+    for (let i = 0; i < 16; i += 4) {
+      m[i] += dx * m[i + 3];
+      m[i + 1] += dy * m[i + 3];
+    }
     return m;
   }
 
@@ -866,7 +903,7 @@ export class WorldView {
    * nearest; "screen" those in screen space.
    */
   private drawObjects(view: Float32Array, all: ObjectDraw[], what: "reflections" | "solid" | "blended" | "screen"): boolean {
-    const h = this.camera?.projection ?? 0x120;
+    const h = this.distance();
     const reflections = what === "reflections";
     let draws: ObjectDraw[];
     if (reflections) draws = all.filter((d) => d.mirror !== null);
@@ -940,7 +977,7 @@ export class WorldView {
     const camera = Float32Array.from(model);
     if (d.screen) {
       // screen space: camera-space already, z from the projection distance H (the GTE's TRZ, 800446F0)
-      camera[14] += this.camera?.projection ?? 0x120;
+      camera[14] += this.distance();
     } else {
       // sprites facing the screen (sprites.ts): the rotation is in camera axes already, the place a world position
       const { right, up, forward } = this.axes();
@@ -982,7 +1019,7 @@ export class WorldView {
     const u = this.uniforms;
     const added = [...draws.filter((d) => d.text), ...draws.filter((d) => !d.text).reverse()];
     const parts = added.map((d) => ({ d, mesh: this.objectGpu(d), matrix: this.objectMatrix(d, view, false) }));
-    const h = this.camera?.projection ?? 0x120;
+    const h = this.distance();
     const items: { slot: number; part: number; k: number }[] = [];
     parts.forEach(({ d, mesh, matrix: m }, part) => {
       const list = mesh.primitives;
@@ -1080,10 +1117,11 @@ export class WorldView {
       };
       const program = gl.createProgram()!;
       gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
-        layout(location = 0) in vec2 aPixel; layout(location = 1) in vec4 aColor; uniform float uDepth; out vec3 vColor;
+        layout(location = 0) in vec2 aPixel; layout(location = 1) in vec4 aColor; uniform float uDepth; uniform vec2 uOffset; out vec3 vColor;
         void main() {
           vColor = aColor.rgb;
           gl_Position = vec4(aPixel.x / 256.0 - 1.0, 1.0 - aPixel.y / ${DRAWN_HALF}.0, uDepth, 1.0);
+          gl_Position.xy += uOffset;
         }`));
       gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
         precision mediump float; in vec3 vColor; out vec4 color;
@@ -1119,6 +1157,7 @@ export class WorldView {
     const f = slotDepth(field.slot);
     gl.useProgram(this.fieldProgram.program);
     gl.uniform1f(this.fieldProgram.depth, (FAR + NEAR) / (FAR - NEAR) + (-2 * FAR * NEAR) / (FAR - NEAR) / f);
+    gl.uniform2f(gl.getUniformLocation(this.fieldProgram.program, "uOffset"), ...this.offset());
     gl.bindVertexArray(this.fieldProgram.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.fieldProgram.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
@@ -1163,7 +1202,8 @@ export class WorldView {
     gl.depthMask(true);
     // the game camera's background: one colour, or two split at a line that moves with the pitch (frame_end)
     const game = this.cameraMode === "game" && this.camera;
-    const bg = game ? this.camera!.background() : { top: [0, 0, 0], bottom: [0, 0, 0], split: 216 };
+    const drawn = game && this.player ? this.player.picture : { shift: 0, cover: 0, filled: true, fillsNext: true };
+    const bg = game && drawn.filled ? this.camera!.background(drawn.cover, this.distance()) : { top: [0, 0, 0], bottom: [0, 0, 0], split: 216 };
     const line = Math.round((bg.split / 216) * h);
     for (const [rgb, from, to] of [[bg.top, h - line, h], [bg.bottom, 0, h - line]] as const) {
       if (to <= from) continue;
@@ -1183,6 +1223,9 @@ export class WorldView {
         gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, 512, 128, 1, gl.RED_INTEGER, gl.UNSIGNED_BYTE, page.subarray(0, 0x10000));
       }
     }
+    // no background fill (frame_end 80016598): this frame goes over what the draw buffer held, the picture of two
+    // frames before
+    if (!drawn.filled) this.drawKept();
     // frame_end's copy of the full-screen picture (FUN_8002706C) goes under everything the frame then draws
     const picture = game ? this.player?.screenPicture : null;
     if (picture) this.drawScreenPicture(picture);
@@ -1255,7 +1298,48 @@ export class WorldView {
       gl.uniform1i(u.uRenderer, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
+    if (drawn.cover) {
+      // FUN_80016C58's black rectangles around the shrunk picture, over everything: in pixels of 512 x 240, of which
+      // the picture's 216 lines start at 12
+      const n = drawn.cover;
+      const px = (v: number) => Math.round((v / 512) * w), py = (v: number) => Math.round((Math.max(0, 228 - v) / 216) * h);
+      gl.clearColor(0, 0, 0, 1);
+      for (const [left, right, top] of [[512 - 25 * n, 512, 0], [0, 512, 240 - 15 * n], [0, (9 * n) >> 3, 0]]) {
+        gl.scissor(x0 + px(left), y0, px(right) - px(left), Math.min(h, py(top)));
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      gl.scissor(x0, y0, w, h);
+    }
     if (this.player) this.drawFade(this.player.fade);
+    if (game && this.player && (this.player.paused || !drawn.filled || !drawn.fillsNext)) this.keepPicture(x0, y0, w, h);
+  }
+
+  /** Counts the game frames run, to tell a frame drawn again from a new one. */
+  private gameFrame = 0;
+  /** The last pictures drawn, for frames without a background fill (the game's two draw buffers keep theirs). */
+  private kept: { frame: number; texture: WebGLTexture }[] = [];
+
+  private keepPicture(x: number, y: number, w: number, h: number): void {
+    const gl = this.gl;
+    let slot = this.kept.find((k) => k.frame === this.gameFrame);
+    if (!slot) {
+      if (this.kept.length < 3) this.kept.push((slot = { frame: 0, texture: this.texture(gl.TEXTURE_2D) }));
+      else slot = this.kept.reduce((a, b) => (a.frame < b.frame ? a : b));
+      slot.frame = this.gameFrame;
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, slot.texture);
+    gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGB, x, y, w, h, 0);
+    for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+  }
+
+  /** The picture of two game frames ago, else the last one's; black without one. */
+  private drawKept(): void {
+    const from = [2, 1].map((n) => this.kept.find((k) => k.frame === this.gameFrame - n)).find((k) => k);
+    if (!from) return;
+    this.gl.activeTexture(this.gl.TEXTURE0);
+    this.gl.bindTexture(this.gl.TEXTURE_2D, from.texture);
+    this.drawFullPicture(true);
   }
 
   /** The zone's world renderer and its settings for this frame (FUN_80020A24); the default one without a camera. */
@@ -1315,28 +1399,7 @@ export class WorldView {
     const gl = this.gl;
     const width = Math.min(1024, picture.width);
     if (!width) return;
-    if (!this.pictureProgram) {
-      const shader = (type: number, src: string) => {
-        const sh = gl.createShader(type)!;
-        gl.shaderSource(sh, src);
-        gl.compileShader(sh);
-        return sh;
-      };
-      const program = gl.createProgram()!;
-      gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
-        out vec2 vUv;
-        void main() {
-          vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0;
-          vUv = vec2(p.x, 1.0 - p.y);
-          gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-        }`));
-      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
-        precision mediump float; uniform sampler2D uPicture; in vec2 vUv; out vec4 color;
-        void main() { color = vec4(texture(uPicture, vUv).rgb, 1.0); }`));
-      gl.linkProgram(program);
-      this.pictureProgram = program;
-      this.pictureTexture = gl.createTexture();
-    }
+    this.pictureTexture ??= gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.pictureTexture);
     if (picture.version !== this.pictureVersion || width !== this.pictureWidth) {
@@ -1358,7 +1421,35 @@ export class WorldView {
       this.pictureVersion = picture.version;
       this.pictureWidth = width;
     }
+    this.drawFullPicture(false);
+  }
+
+  /** The texture on unit 0 over the whole picture, with no depth; `up`: its first row is the bottom one. */
+  private drawFullPicture(up: boolean): void {
+    const gl = this.gl;
+    if (!this.pictureProgram) {
+      const shader = (type: number, src: string) => {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      };
+      const program = gl.createProgram()!;
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+        out vec2 vUv; uniform int uUp;
+        void main() {
+          vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0;
+          vUv = vec2(p.x, uUp == 1 ? p.y : 1.0 - p.y);
+          gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        }`));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision mediump float; uniform sampler2D uPicture; in vec2 vUv; out vec4 color;
+        void main() { color = vec4(texture(uPicture, vUv).rgb, 1.0); }`));
+      gl.linkProgram(program);
+      this.pictureProgram = program;
+    }
     gl.useProgram(this.pictureProgram);
+    gl.uniform1i(gl.getUniformLocation(this.pictureProgram, "uUp"), Number(up));
     gl.uniform1i(gl.getUniformLocation(this.pictureProgram, "uPicture"), 0);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);

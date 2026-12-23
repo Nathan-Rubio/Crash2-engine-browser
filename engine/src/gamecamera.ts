@@ -1315,7 +1315,8 @@ export class GameCamera {
     return Array.from({ length: 17 }, (_, i) => this.trig.sin(64 * i));
   }
 
-  background(): { top: [number, number, number]; bottom: [number, number, number]; split: number } {
+  /** `cover`: g[73] (8006CC94), the pause's shrinking picture, which moves the line up; `h`: this frame's H. */
+  background(cover = 0, h = this.projection): { top: [number, number, number]; bottom: [number, number, number]; split: number } {
     const rgb = (c: number): [number, number, number] => [c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff];
     const v = this.rot ? find(this.rot, 0x1fa, this.progress, 0, 0)?.values : undefined;
     if (!v || v[0] !== 2) {
@@ -1323,8 +1324,7 @@ export class GameCamera {
       return { top: c, bottom: c, split: 216 };
     }
     const at = this.rot ? find(this.rot, 0x1f9, this.progress, 0, 3)?.values[0] ?? 0 : 0;
-    const line = ((Math.imul(Math.imul(this.projection, this.trig.sin(this.rotation[0])), 0xaa) >> 20) - (at - 0x6c));
-    // (8006CC94, a screen shake, also moves it)
+    const line = ((Math.imul(Math.imul(h, this.trig.sin(this.rotation[0])), 0xaa) >> 20) - (at - 0x6c)) - 15 * cover;
     if (line < 0) return { top: rgb(v[2]), bottom: rgb(v[2]), split: 0 };
     if (line >= 0xd7) return { top: rgb(v[1]), bottom: rgb(v[1]), split: 216 };
     return { top: rgb(v[1]), bottom: rgb(v[2]), split: line + 1 };

@@ -16,6 +16,7 @@ import { reachableRecords, type Scenery } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
 import { isqrt } from "./trig.ts";
 import { flatDraws, flatMesh, type FlatQuad } from "./sprites.ts";
+import { renderMode, waterLevel } from "./gool/water.ts";
 
 /** aTexture bits the world shader reads only for models (uModel): bit 30 no flash colour, bit 31 one-sided. */
 export const NO_FLASH = 0x40000000;
@@ -286,8 +287,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     const amount = ram.s16(obj + 0x26);
     let flash: [number, number, number, number] = [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096];
     const kind = ram.u8at(obj + 0x122);
-    // kinds 4 and 5 are drawn in mode 1 whatever obj+0x121 says (8001AFF4)
-    const mode = kind === 4 || kind === 5 ? 1 : ram.u8at(obj + 0x121) || ram.r32(0x80062acc | 0);
+    const mode = renderMode(ram, obj);
     if (mode === 10) flash = [0, 0, 0, darkAmount(ram, obj, amount) / 4096];
     const light = kind === 4 || kind === 5 ? modelLight(ram, obj, kind) : null;
     // gool_object_render 8001B5A4-8001B6C4: mode 12's record[0x14] = (floor − y) · 32 / the model's scale y (TGEO
@@ -324,24 +324,10 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     let water: [number, number, number, number] | null = null;
     if (mode === 6) {
       const own = ram.r32(obj + 0xac) < 0;
-      const height = own ? ram.r32(obj + 0x9c) << 4 : ram.r32(0x80062a3c | 0) | 0;
       const shift = (own ? ram.r32(obj + 0xa0) : ram.r32(0x80062a40 | 0)) & 31;
       const mask = own ? ram.r32(obj + 0xa4) : ram.r32(0x80062a44 | 0);
-      const below = (height - (ram.r32(obj + 0x64) << 4)) | 0;
-      if (ram.r32(obj + 0x6c)) {
-        // 800437F4: in world units; the whole object is drawn as it is when level + 362 < 0
-        const level = below >> 12;
-        if (level + 362 >= 0) water = [2, level, shift, mask];
-      } else {
-        // 800437BC: in model units; drawn as it is when the level is under the frame's y offset (800436C8 /
-        // 800436F4: between frames the two offsets averaged)
-        const scaleY = ram.r32(data + 0x18) | 0;
-        const word0 = (f: Uint8Array) => f[0] | (f[1] << 8) | (f[2] << 16) | (f[3] << 24);
-        const frame = svtx.items[fi], next = svtx.items[ni];
-        const offsetY = ni === fi ? word0(frame) >> 16 : ((word0(frame) + word0(next)) | 0) >> 17;
-        const level = scaleY ? Math.trunc(below / scaleY) : 0;
-        if (scaleY && level - offsetY >= 0) water = [1, level, shift, mask];
-      }
+      const cut = waterLevel(ram, obj);
+      if (cut) water = [cut[0], cut[1], shift, mask];
     }
     out.push({
       obj,

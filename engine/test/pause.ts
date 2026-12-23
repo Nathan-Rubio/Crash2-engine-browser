@@ -7,6 +7,8 @@
 // - while paused, Crash does not move, g_gameTimer stays, g_frameCount goes on, the pause screen's script runs
 // - Start again closes the screen: it clears g_pauseObject itself, the next frame unpauses, g_frameCount is put back
 //   to where the pause began, and g_gameTimer and Crash's script go on, without faults
+// - the picture (FUN_80016C58): it shrinks to 8 steps with the world still drawn, then neither world nor background is
+//   drawn over it; after the pause it is whole again
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
@@ -86,7 +88,16 @@ for (const f of files) {
   if (ram.r32(pauseObject + 0x44) !== (G.objectLists + 8 * 7 | 0)) bad("the pause object is not in object list 7");
   const before = pos(), timer = ram.r32(G.gameTimer), clock = ram.r32(G.frameCount);
   const state = ram.r32(pauseObject + 0x1c);
-  for (let i = 0; i < 60; i++) frame(i % 2 ? PAD.right : 0);
+  let small = false;
+  for (let i = 0; i < 60; i++) {
+    frame(i % 2 ? PAD.right : 0);
+    const { shift, filled } = player.picture;
+    if (shift === 8 && filled && player.drawsWorld) small = true;
+    if (!filled && !small) bad("the background stops before the small picture is drawn");
+    if (!filled && player.drawsWorld) bad("the world is drawn over the kept picture");
+    if (small && filled && !player.drawsWorld) bad("the background is drawn over the kept picture");
+  }
+  if (!small || player.picture.filled || player.picture.shift) bad(`the paused picture is ${JSON.stringify(player.picture)}`);
   if (!player.paused) bad("unpaused by itself");
   if (pos() !== before) bad(`Crash moved while paused (${before} -> ${pos()})`);
   if (ram.r32(G.gameTimer) !== timer) bad(`g_gameTimer moved while paused (${timer} -> ${ram.r32(G.gameTimer)})`);
@@ -105,6 +116,7 @@ for (const f of files) {
   if (ram.r32(G.frameCount) - clock > 1) bad(`g_frameCount was not put back (${ram.r32(G.frameCount) - clock} on)`);
   const t = ram.r32(G.gameTimer);
   for (let i = 0; i < 30; i++) frame();
+  if (!player.picture.filled || player.picture.shift || player.picture.cover) bad(`the picture after the pause is ${JSON.stringify(player.picture)}`);
   if (ram.r32(G.gameTimer) === t && ram.r32(G.updateMask) & 0x1000) bad("g_gameTimer stands after the pause");
   for (const x of faults()) bad(`script fault: ${x}`);
 }

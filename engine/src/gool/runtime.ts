@@ -19,6 +19,7 @@ import type { AudioMessage } from "../audio/host.ts";
 import { CardPort } from "../memcard.ts";
 import { CardManager } from "./cardmanager.ts";
 import { StreamPool } from "./streams.ts";
+import { markInWater } from "./water.ts";
 
 // ---- addresses in SCUS_941.54 ----
 const EXE_BASE = 0x80010000 | 0;
@@ -1281,6 +1282,7 @@ export class GoolRuntime {
         }
       }
     }
+    markInWater(ram, this.drawn); // object_draw_queue_flush 8003DB94
     this.frameEnd();
     this.demoReady = true;
   }
@@ -1465,6 +1467,35 @@ export class GoolRuntime {
   /** The screen shake (8006CB78 >> 8) camera_setup_matrices gave SetGeomOffset this frame (`Player.frame`). */
   screenShake = 0;
 
+  /**
+   * The pause's shrinking picture: g[73] (8006CC94), 0 to 8, which the pause screen (DispC state 18) counts up a step a
+   * frame and state 19 back down. FUN_80016C58, from frame_end, sets the next frame's drawing offset and projection
+   * distance from it (`pictureShift` is the frame just drawn's, `nextShift` the coming one's, kept at gp+88) and blacks
+   * out what this frame drew outside the smaller picture (`pictureCover`).
+   */
+  pictureShift = 0;
+  nextShift = 0;
+  pictureCover = 0;
+  /**
+   * Whether frame_end filled this frame's background (80016598: g_updateMask 0x2000). The pause screen clears the bit
+   * with the world's once the picture is small, so the level's last picture stays on the screen behind the panels.
+   */
+  backgroundFilled = true;
+  /**
+   * Whether main_loop drew the world in the frame just run (80011B70: g_updateMask 1, as it was before frame_end took
+   * the next one). The first frame, and those after a level switch that the game does not draw (800675AC), go by the next frame's mask:
+   * the title's script turns the world off in the first of them.
+   */
+  get worldDrawn(): boolean {
+    return (this.frameMask & 1) !== 0 && (!this.undrawn || (this.ram.r32(G.updateMask) & 1) !== 0);
+  }
+  private frameMask = PLAY_MASK;
+  private undrawn = true;
+  /** Whether it will fill the coming frame's. */
+  get fillsNext(): boolean {
+    return (this.ram.r32(G.updateMask) & 0x2000) !== 0;
+  }
+
   /** The fade frame_end drew this frame: 0 none, else the level subtracted (or added, `fadeAdds`) from the screen. */
   fadeShade = 0;
   fadeAdds = false;
@@ -1480,6 +1511,11 @@ export class GoolRuntime {
     const ram = this.ram;
     const mask = ram.r32(G.updateMask);
     if (ram.r32(G.paused) === 0 && mask & 0x1000) ram.w32(G.gameTimer, ram.r32(G.gameTimer) + 1);
+    this.frameMask = mask;
+    this.undrawn = !this.demoReady || ram.r32(0x800675ac | 0) !== 0;
+    this.pictureShift = this.nextShift;
+    this.pictureCover = this.nextShift = ram.r32(0x8006cc94 | 0); // FUN_80016C58
+    this.backgroundFilled = (mask & 0x2000) !== 0;
     let fade = ram.r32(CK.fade);
     let drawn = 0;
     if (fade !== 0) {
