@@ -816,8 +816,12 @@ export class WorldView {
     mesh.listed = { buffer, groups, list, world };
   }
 
-  /** `listed`: only the triangles keepListed kept. */
-  private draw(mesh: Gpu, matrix: Float32Array, listed = false): void {
+  /**
+   * `listed`: only the triangles keepListed kept. `part`: only the solid texels, or only the see-through ones. The
+   * see-through texels do not write depth, so whatever is solid behind them has to be in the picture first.
+   */
+  private draw(mesh: Gpu, matrix: Float32Array, listed = false, part: "both" | "solid" | "blended" = "both"): void {
+    if (part === "blended" && [0, 1, 2, 4].every((g) => !(listed ? mesh.listed! : mesh).groups[g][1])) return;
     const gl = this.gl;
     const u = this.uniforms;
     gl.bindVertexArray(mesh.vao);
@@ -831,10 +835,13 @@ export class WorldView {
       else gl.drawArrays(gl.TRIANGLES, first, count);
     };
     // solid texels of everything, then each blend mode's see-through texels over them, depth-tested, not written
-    gl.disable(gl.BLEND);
-    gl.depthMask(true);
-    gl.uniform1i(u.uMode, -1);
-    for (let g = 0; g < 5; g++) group(g);
+    if (part !== "blended") {
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      gl.uniform1i(u.uMode, -1);
+      for (let g = 0; g < 5; g++) group(g);
+    }
+    if (part === "solid") return;
     gl.enable(gl.BLEND);
     gl.depthMask(false);
     gl.blendColor(0, 0, 0, 0.5);
@@ -853,11 +860,26 @@ export class WorldView {
     gl.depthMask(true);
   }
 
-  /** The models of the objects the runtime drew this frame; true if Crash was among them. */
-  private drawObjects(view: Float32Array, all: ObjectDraw[], reflections: boolean): boolean {
+  /**
+   * The models and sprites of the objects the runtime drew this frame; true if Crash was among them. "solid" and
+   * "blended" are the objects in the world, their see-through texels from the farthest ordering-table slot to the
+   * nearest; "screen" those in screen space.
+   */
+  private drawObjects(view: Float32Array, all: ObjectDraw[], what: "reflections" | "solid" | "blended" | "screen"): boolean {
     const h = this.camera?.projection ?? 0x120;
-    const draws = reflections ? all.filter((d) => d.mirror !== null)
-      : [...all.filter((d) => !d.screen), ...screenOrder(all.filter((d) => d.screen), h)];
+    const reflections = what === "reflections";
+    let draws: ObjectDraw[];
+    if (reflections) draws = all.filter((d) => d.mirror !== null);
+    else if (what === "screen") draws = screenOrder(all.filter((d) => d.screen), h);
+    else {
+      draws = all.filter((d) => !d.screen);
+      if (what === "blended") {
+        const { forward } = this.axes();
+        const slot = (d: ObjectDraw) => slotBase(d, h)
+          - (3 * forward.reduce((n, f, a) => n + f * (d.matrix[12 + a] - this.position[a]), 0)) / 32;
+        draws = draws.map((d) => ({ d, slot: slot(d) })).sort((a, b) => a.slot - b.slot).map(({ d }) => d);
+      }
+    }
     if (!draws.length) return false;
     const gl = this.gl;
     const u = this.uniforms;
@@ -870,7 +892,7 @@ export class WorldView {
       // a screen-space object's depth against the world comes from the ordering table only: offset b slots is 32·b / 3
       // of depth (three SZ / 32)
       if (d.screen) gl.uniform1f(u.uDepthShift, (-32 * (slotBase(d, h) - 1904)) / 3 || 0.001);
-      this.draw(mesh, matrix);
+      this.draw(mesh, matrix, false, what === "solid" || what === "blended" ? what : "both");
       if (d.screen) gl.uniform1f(u.uDepthShift, 0);
       if (d.obj === this.player?.object) crash = true;
     }
@@ -1212,12 +1234,17 @@ export class WorldView {
     const draws = this.objectsShown ? (this.player?.draws() ?? []) : [];
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
     // floor's solid texels hide them and its see-through ones blend over them
-    if (!ordered) this.drawObjects(matrix, draws, true);
-    for (const world of shown) if (!world.sky) this.draw(world, matrix, listed);
+    if (!ordered) this.drawObjects(matrix, draws, "reflections");
+    // everything solid first, then what shows through, as the game's far-to-near order comes out: a portal's rings
+    // blend over the solid disc behind them, water over what is under it
+    for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "solid");
     let crash = false;
+    if (!ordered) crash = this.drawObjects(matrix, draws, "solid");
+    for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "blended");
     if (ordered) this.drawOrdered(matrix, draws, fields);
     else {
-      crash = this.drawObjects(matrix, draws, false);
+      this.drawObjects(matrix, draws, "blended");
+      this.drawObjects(matrix, draws, "screen");
       for (const f of fields) if (f.slot > 1) this.drawField(f, true);
       gl.useProgram(this.program);
     }

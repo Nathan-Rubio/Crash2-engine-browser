@@ -1212,6 +1212,16 @@ second); the children copy v64 from their creator and draw the wdr0D ring frames
 Until 2026-12-20 the engine left g[37]-g[42] at 0 (camera_setup_matrices' tail was not ported), so g[41] stayed 0
 and no ring ever showed.
 
+**The disc and the draw order (2026-12-22).** Behind the rings each lit portal has a disc: CHeOC state 22, model Wg1lV,
+8 untextured solid triangles, white in the middle and nearly black at the rim, at the far end of the tunnel (9520 from
+the centre). The five ring sprites (state 20, texture page Car1T, blend mode 1 = added to the picture) stand between
+3600 and 9150 from the centre, fading toward black as they come nearer, and a see-through tunnel (state 24, Wp1lV) at
+4150. The game sorts them all by ordering-table slot, so the rings are added over the disc. The engine drew one object
+after the other, each with its solid and see-through texels: the rings came first, wrote no depth, and the disc covered
+them. Now (`worldview.ts` render) the solid texels of the world and of all objects are drawn first, then the world's
+see-through texels, then the objects' from the farthest slot to the nearest. Still simpler than the game: the world's
+see-through polygons are not sorted among the objects', and world-space objects are depth-tested without obj+0x118.
+
 **Collision at the doors:** walkable floor (class 1, 0..112) runs out along each portal's angle past 4350 units;
 the door frames on either side are solid ground cells (value 0, from 112 up to 2025). Crash pressed against the left
 pillar (at angle 3636) is held there by those cells, as in the game.
