@@ -26,6 +26,10 @@ export interface WorldMesh {
   /** End markers left out (scenery.ts, oddPolygon), and textures whose page is not in the level. */
   skipped: number;
   missingPages: number;
+  /** Worlds: the first vertex of each polygon's triangles A B C and B C D (quads), −1 for none, in polygon order. */
+  pieces?: Int32Array;
+  /** Worlds: how many of the polygons are triangles (they come first). */
+  triangles?: number;
   /** Object meshes: each of the game's polygons, in the order its emitters add them (see PrimitiveList). */
   primitives?: PrimitiveList;
 }
@@ -92,12 +96,15 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
   const data = new ArrayBuffer(buckets.reduce((n, b) => n + b.length * 3, 0) * WORLD_STRIDE);
   const out = new DataView(data);
   const groups: [number, number][] = [];
+  // for the game's draw lists (slst.ts), which name the polygons of one world
+  const pieces = new Int32Array(2 * (worlds[0]?.polys.length ?? 0)).fill(-1);
   let v = 0;
   for (const bucket of buckets) {
     groups.push([v, bucket.length * 3]);
     for (const { world, base, poly, tri } of bucket) {
       const s = worlds[world];
       const p = s.polys[poly];
+      if (!world) pieces[2 * poly + Number(tri[0] === 1)] = v;
       const origin = s.sky ? [0, 0, 0] : s.origin;
       // the depth the game picks the distance from: the three vertices it projected last (A B C for a triangle,
       // B C D for a quad), averaged (its table index is the sum of their screen depths >> 11)
@@ -125,5 +132,6 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
   if (words.length >= 1 << 18) throw new Error(`world table of ${words.length} words is past the 18 bits a vertex holds`);
   const table = new Uint32Array(Math.max(1, Math.ceil(words.length / 1024)) * 1024);
   table.set(words);
-  return { data, groups, table, polygons, skipped, missingPages };
+  const triangles = worlds[0]?.polys.filter((p) => p.verts.length === 3).length ?? 0;
+  return { data, groups, table, polygons, skipped, missingPages, pieces, triangles };
 }

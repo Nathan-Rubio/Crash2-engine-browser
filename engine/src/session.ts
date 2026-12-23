@@ -9,6 +9,7 @@ import type { Nsf } from "./nsf.ts";
 import { Player } from "./player.ts";
 import { decodeScenery } from "./scenery.ts";
 import type { Trig } from "./trig.ts";
+import { DrawLists } from "./slst.ts";
 import { buildWorldMesh } from "./worldmesh.ts";
 import type { WorldView } from "./worldview.ts";
 
@@ -69,7 +70,7 @@ export function startLevel(
     player = new Player(nsf, nsd, program, camera, carry, audio.post, card);
     if (!player.alive) player = null;
   }
-  view.load({ worlds, pages, start, camera, player, layers });
+  view.load({ worlds, pages, start, camera, player, layers, lists: new DrawLists(nsf) });
   return { worlds: worlds.size - skies, skies, polygons, skipped, missing, camera: !!camera, player: !!player };
 }
 

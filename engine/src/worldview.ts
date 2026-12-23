@@ -15,6 +15,7 @@ import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { objectMesh, type ObjectDraw } from "./objmesh.ts";
+import { listedTriangles, type DrawLists } from "./slst.ts";
 import type { ParticleField } from "./effects.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
@@ -374,6 +375,8 @@ export interface WorldLevel {
   player: Player | null;
   /** TPAG EID -> layer in `pages`, for object models. */
   layers: Map<number, number>;
+  /** The polygons the game draws from each point of a camera path. */
+  lists: DrawLists;
 }
 
 /** Object meshes kept between frames (one per frame, in-between frame and model), least recently used dropped. */
@@ -407,6 +410,10 @@ interface Gpu {
   table: WebGLTexture;
   groups: WorldMesh["groups"];
   primitives?: PrimitiveList;
+  pieces?: Int32Array;
+  triangles?: number;
+  /** A world's triangles in the game's current draw list: the vertex indices, by group; and that list. */
+  listed?: { buffer: WebGLBuffer; groups: WorldMesh["groups"]; list: Uint16Array; world: number };
 }
 
 /** The depth whose polygons go in ordering-table slot `slot` (1904 − (SZ1 + SZ2 + SZ3) / 32), within the view's planes. */
@@ -470,6 +477,7 @@ export class WorldView {
   private pages: WebGLTexture | null = null;
   private worlds = new Map<number, Gpu & { sky: boolean }>();
   private objectMeshes = new Map<string, Gpu>();
+  private lists: DrawLists | null = null;
   private layers = new Map<number, number>();
   /** Draw the objects (models) the runtime queued this frame. */
   objectsShown = true;
@@ -514,6 +522,7 @@ export class WorldView {
     for (const m of this.objectMeshes.values()) this.release(m);
     this.objectMeshes.clear();
     this.layers = level.layers;
+    this.lists = level.lists;
     gl.deleteTexture(this.pages);
     for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky });
     this.marker ??= this.upload(markerMesh());
@@ -578,6 +587,7 @@ export class WorldView {
     if (!mesh) return;
     this.gl.deleteVertexArray(mesh.vao);
     this.gl.deleteBuffer(mesh.buffer);
+    if (mesh.listed) this.gl.deleteBuffer(mesh.listed.buffer);
     this.gl.deleteTexture(mesh.table);
   }
 
@@ -607,7 +617,7 @@ export class WorldView {
     gl.bindVertexArray(null);
     const table = this.texture(gl.TEXTURE_2D);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
-    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives };
+    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives, pieces: mesh.pieces, triangles: mesh.triangles };
   }
 
   private addControls(): void {
@@ -785,7 +795,29 @@ export class WorldView {
     if (this.canvas.clientWidth && this.canvas.clientHeight) this.render();
   };
 
-  private draw(mesh: Gpu, matrix: Float32Array): void {
+  /**
+   * Keeps a world to the polygons of the game's draw list (slst.ts), as world_render does; the depth buffer still
+   * orders them. `world`: its place in the zone's world records.
+   */
+  private keepListed(mesh: Gpu, list: Uint16Array, world: number): void {
+    if (!mesh.pieces || (mesh.listed?.list === list && mesh.listed.world === world)) return;
+    const gl = this.gl;
+    const firsts = listedTriangles(list, world, mesh.pieces, mesh.triangles ?? 0);
+    const buffer = mesh.listed?.buffer ?? gl.createBuffer()!;
+    gl.bindVertexArray(mesh.vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(firsts.flatMap((v) => [v, v + 1, v + 2])), gl.DYNAMIC_DRAW);
+    let at = 0;
+    const groups = mesh.groups.map(([first, count]): [number, number] => {
+      const start = at;
+      while (at < firsts.length && firsts[at] < first + count) at++;
+      return [3 * start, 3 * (at - start)];
+    });
+    mesh.listed = { buffer, groups, list, world };
+  }
+
+  /** `listed`: only the triangles keepListed kept. */
+  private draw(mesh: Gpu, matrix: Float32Array, listed = false): void {
     const gl = this.gl;
     const u = this.uniforms;
     gl.bindVertexArray(mesh.vao);
@@ -793,8 +825,10 @@ export class WorldView {
     gl.bindTexture(gl.TEXTURE_2D, mesh.table);
     gl.uniformMatrix4fv(u.uMatrix, false, matrix);
     const group = (g: number) => {
-      const [first, count] = mesh.groups[g];
-      if (count) gl.drawArrays(gl.TRIANGLES, first, count);
+      const [first, count] = (listed ? mesh.listed! : mesh).groups[g];
+      if (!count) return;
+      if (listed) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 4 * first);
+      else gl.drawArrays(gl.TRIANGLES, first, count);
     };
     // solid texels of everything, then each blend mode's see-through texels over them, depth-tested, not written
     gl.disable(gl.BLEND);
@@ -1147,6 +1181,15 @@ export class WorldView {
     const zone = game ? this.camera!.zone : null;
     const shown = game && this.player && !this.player.drawsWorld ? []
       : zone ? zone.worlds.map((eid) => this.worlds.get(eid)).filter((w) => !!w) : [...this.worlds.values()];
+    // the game camera draws only the polygons in the list of its place on the path (world_render 80041E5C): those
+    // behind it or too near it are not listed, and would stand in its way
+    const place = zone ? this.camera!.drawList() : null;
+    const list = place && this.lists?.at(place.eid, place.point);
+    if (list) zone!.worlds.forEach((eid, i) => {
+      const w = this.worlds.get(eid);
+      if (w) this.keepListed(w, list, i);
+    });
+    const listed = !!list;
     this.setRenderer();
     const skies = shown.filter((w) => w.sky);
     // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
@@ -1154,7 +1197,7 @@ export class WorldView {
     // and 0x200's wave adds the camera's x + y (scratch 192 + 196) to their camera-relative vertices
     const cam8 = this.player ? [0, 1].map((a) => this.player!.runtime.ram.r32((0x800607f4 + 4 * a) | 0) >> 8) : [0, 0];
     gl.uniform1i(u.uWaveCam, cam8[0] + cam8[1]);
-    for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]));
+    for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]), listed);
     gl.uniform1i(u.uWaveCam, 0);
     // the stars, rain, snow and dots (effects.ts), for the game camera: those in the last slots go behind the world,
     // and behind the sky's polygons but for the farthest
@@ -1170,7 +1213,7 @@ export class WorldView {
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
     // floor's solid texels hide them and its see-through ones blend over them
     if (!ordered) this.drawObjects(matrix, draws, true);
-    for (const world of shown) if (!world.sky) this.draw(world, matrix);
+    for (const world of shown) if (!world.sky) this.draw(world, matrix, listed);
     let crash = false;
     if (ordered) this.drawOrdered(matrix, draws, fields);
     else {

@@ -1152,7 +1152,7 @@ v = a + ((((b − a)·f) >> 7) + 1 >> 1). Elements start at `elem` of the row.
 sets the zone, path, progress, point count and mode; a new mode starts camera_rot_blend_start; then
 camera_select_settings, camera_path_place, 80060888 = 0x1AA, link masks from 0x176 on a path change. The camera's
 position and angles become the path's (camera_path_place), H = 0x130. It walks the path's spawn and kill lists (see
-"The entity spawn queue"). (It also steps the SLST draw lists, not ported as the view draws with the depth buffer,
+"The entity spawn queue"). (It also steps the SLST draw lists, see "World draw lists",
 and spawns the player from 8006CB48 when no list did, not ported: every level's start list has him.)
 
 **zdat_level_start (8001F9C4)** picks the spawn record g_spawnIndex (8006CD7C) and starts the camera on its zone and
@@ -1384,7 +1384,7 @@ each padded to 4 bytes.
     Animated words are used in 22 levels (level 11 has none; 0A and 0D have the most, their water).
 - **End markers:** in some worlds the last triangle or the last quad is odd: a vertex past the vertex count (54) or a
   texture word that can lead out of range (13); 67 polygons on the disc. Never anywhere else. The engine leaves them
-  out (`oddPolygon`); not yet checked against the game's draw lists (SLST), which presumably never name them.
+  out (`oddPolygon`). The game's draw lists (SLST) never name them (`engine/test/slst.ts`).
 - **Zone world records:** zone item 0 is a u32 count then 0x30-byte records from +4: +0 WGEO EID. At load
   zone_worlds_resolve (80018290) fills the rest: +4/+8/+C = header origin − (globals 800607F4/F8/FC >> 8) (zero for
   skies); +0x10 header, +0x14 item 2, +0x18 item 3, +0x1C item 1, +0x20 item 5, +0x24 item 6, +0x28 item 4,
@@ -1405,16 +1405,39 @@ the gate (`player.ts` drawsWorld); the orbit and free cameras still draw every w
 now only shows with no scripts running or objects switched off, so an object the scripts leave undrawn shows nothing.
 
 What the engine does (and does not do yet):
-- All worlds of the level at once, depth-buffered (CLAUDE.md), not the game's per-zone draw lists; skies first around
-  the camera, then the depth buffer is cleared. The free camera starts at the level's first spawn record.
+- Depth-buffered (CLAUDE.md), not in the draw lists' order. The game camera draws only the polygons of the current
+  zone that the draw list names; the orbit and free cameras draw every world of the level. Skies first around the camera, then the depth buffer is cleared. The free camera starts at the level's first spawn record.
 - Textures are resolved per vertex on the GPU from a table of animation words and texture records, with the game
   timer (30 per second) and the distance shift from the polygon's B C D / A B C depth point, so animation and level of
   detail follow the game's rules. Pages are the raw 64 KB chunks; colour 0 is see-through; texels with bit 15 set are
   blended in the record's mode (only those texels, as on the GPU).
-- Not yet: per-zone visibility, 15-bit textures (none in the WGEO records anyway), and the zone renderers listed as
+- Not yet: 15-bit textures (none in the WGEO records anyway), and the zone renderers listed as
   not ported in "Zone render flags".
 - The game timer was wrongly 8005F180 in `runtime.ts` before 2026-12-15: that is g_paused. g_gameTimer is 80060944
   (+1 per frame in frame_end, 800164AC).
+
+### World draw lists (SLST; 2026-12-22, from the disassembly; `engine/src/slst.ts`, `engine/test/slst.ts`)
+
+The game never draws a whole zone: each camera path has an SLST entry (property 0x103) with the polygons to draw from
+each of its points. camera_set_path (800203C0-80020530) steps the list point by point to progress >> 8, between two
+buffers (allocated at 80029768: 8005F390 = g_worldDrawList, 8005F3D0, 0xBE4 bytes each), with 80029800; world_render
+(80041E5C) draws those ids and no others. There is no other test for polygons near or behind the camera, only one for
+polygons wholly off the screen (800424A8-800424E0).
+
+- **Entry:** points + 1 items. Item 0 = the whole list of point 0, item i = the changes from point i − 1 to i, the last
+  item = the whole list of the last point (used when starting from the end). List: u16 count, u16 type (bit 0 =
+  changes), u16 ids. Id: bits 13-15 world (the zone's record), 11-12 kind (0 triangle, 1 quad half A B C, 2 half B C D,
+  3 whole quad), 0-10 index.
+- **Changes** (8003AE54 toward the end, 8003B24C back): Crash 1's format (length, type, end of removals, end of
+  additions; records (count − 1) << 12 | place), but bit 15 of an id no longer steps the place, and the exchanges have
+  a new kind: 001k kiii iiii iiii xors the kind bits of id i.
+- **Filler:** some lists repeat polygon 0 of world 0, sometimes with its kind bits changed.
+- **Checked** on all 1,990 paths (63,950 points): the walk from the first point ends on the stored last list, and every
+  id names a polygon that can be drawn. A list has 584 ids on average, 16% of the zone's polygons.
+- **In the engine:** the lists only choose which polygons are drawn (`worldview.ts` keepListed, an index buffer rebuilt
+  when the point changes); the depth buffer still orders them. Before, the game camera drew the whole zone, and in the
+  warp room (02), where the camera circles close to the walls, the wall behind it covered up to 93% of the picture. In
+  0C 11 1E 1F the picture changes by 1% at most.
 
 ## Zone render flags (checked 2026-12-17 in Ghidra headless; `engine/src/gamecamera.ts` renderSettings, `worldview.ts`)
 

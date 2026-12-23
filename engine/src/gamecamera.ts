@@ -15,7 +15,7 @@
 // rotation. Not yet: the pad's look up/down states (800237F8: without a player the states stay at rest, as in the
 // game when Crash's flag 0x80 is clear).
 import { entryName, type Nsf } from "./nsf.ts";
-import { propertyCount, propertyFind, propertyGet, propertyList, type PropertyList } from "./entity.ts";
+import { propertyCount, propertyFind, propertyGet, propertyInt, propertyList, type PropertyList } from "./entity.ts";
 import { isqrt, type Trig } from "./trig.ts";
 import type { EffectSettings } from "./effects.ts";
 
@@ -379,6 +379,12 @@ export class GameCamera {
   private setSteerYaw(): void {
     if (this.path && modeOf(this.path) !== 4) this.steerYaw = this.pathRot[1] & 0xfff;
     if (this.level === 3) this.steerYaw = 0;
+  }
+
+  /** The world draw list of the camera's place (slst.ts): the path's SLST entry (0x103) and the point. */
+  drawList(): { eid: number; point: number } | null {
+    const item = this.path?.items[0];
+    return item ? { eid: (propertyInt(item.bytes, item.list, 0x103) ?? 0) >>> 0, point: this.progress >> 8 } : null;
   }
 
   /** The zone render flags at the camera's place: property 0x185 of the settings item (FUN_80020A24). */
