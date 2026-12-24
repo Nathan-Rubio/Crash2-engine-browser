@@ -89,6 +89,7 @@ const RESET = new Set([...F228.map((a) => (a - 0x8006cb70) / 4),
   160, // 8006CDF0: entity_spawn's last stacked box, set as the new level spawns its boxes
   6, 7, 12, 14, 29, // level_preload_common_gool (8002EE48): the HUD's DispC objects (8006CB88, 8006CB8C, 8006CBA8,
   // 8006CBE4), new at every level open, and g_pauseObject (8006CBA0) = 0
+  30, // 8006CBE8: the current zone's word +0x29C (FUN_80020998)
 ]);
 const GLOBALS = 0x8006cb70 | 0;
 

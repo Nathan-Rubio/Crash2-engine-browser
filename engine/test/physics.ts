@@ -92,7 +92,7 @@ for (const f of files) {
   }
   for (const eid of zones) {
     const z = rt.zone(eid);
-    ram.w32(G.currentZone, z);
+    rt.enterZone(z);
     for (let n = 0; n < entities(z); n++) rt.spawnEntity(z, n);
     for (let i = 0; i < 30; i++) rt.frame();
     // remove the zone's objects, but not Crash's own (his Aku Aku mask DoctC, his shadow): the game's spawn queue

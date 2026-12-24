@@ -7,6 +7,7 @@
 // Drawn as the default render mode (1: 8003E360 / 8003F410) with the plain emitter (kind 0: 8003EBC4): vertex colours,
 // the object's flash colour mixed in (DPCT by obj+0x26 toward obj+0x3A/3C/3E, not on polygons with command bit 24),
 // one-sided polygons (bit 28) culled by their winding (bit 29 flips it, and so does a mirrored object, scale x < 0).
+// Emitter kind 2 (8003FB84) is the plain one with every polygon additive (ADDITIVE_KIND).
 // Not ported yet: the bounding-box screen test (80041D14). Sprites and text (animation kinds 2, 4, 5) come from
 // sprites.ts as flat quads with their own texture records (`quads`).
 import { entryName, type Nsf } from "./nsf.ts";
@@ -222,6 +223,13 @@ export function cameraAxes(m: number[][], out: Float32Array): void {
   }
 }
 
+/**
+ * Emitter kind 2 (8003FB84): kind 0, but every polygon is added to the picture: a textured one gets blend bits 1 (its
+ * record's word 1 & ~0x600000 | 0x200000, GPU 0x36), an untextured one GPU 0x32 with a texture page word for the same
+ * blend mode (0xE1000A20). So a flash toward black makes the object fade away: the crate hologram at a level's end.
+ */
+export const ADDITIVE_KIND = 2;
+
 /** The draw kinds (obj+0x120) whose transform (table 8005B690) puts the object in screen space. */
 const SCREEN_KINDS = new Set([6, 11, 13, 14]);
 
@@ -340,7 +348,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     const zoned = drawMode === 6 || drawMode === 12;
     out.push({
       obj,
-      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}${clip ? `:cut${mode}:${clip}` : ""}`,
+      key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}${kind === ADDITIVE_KIND ? ":add" : ""}${clip ? `:cut${mode}:${clip}` : ""}`,
       model: model.items,
       frame: svtx.items[fi],
       next: ni === fi ? null : svtx.items[ni],
@@ -421,7 +429,7 @@ export function cutTriangles(triangles: ModelTriangle[], mode: number, level: nu
 }
 
 /** A frame's triangles in the world's vertex format, with its own table (animation words and texture records). */
-export function buildModelMesh(model: Uint8Array[], decoded: { triangles: Piece[] }, layers: Map<number, number>, lit = false): WorldMesh {
+export function buildModelMesh(model: Uint8Array[], decoded: { triangles: Piece[] }, layers: Map<number, number>, lit = false, additive = false): WorldMesh {
   const header = modelHeader(model[0]);
   const texItem = model[3] ?? new Uint8Array(0);
   const records = Math.min(header.textureCount, Math.floor(texItem.length / 12));
@@ -465,7 +473,7 @@ export function buildModelMesh(model: Uint8Array[], decoded: { triangles: Piece[
       return;
     }
     // lit kinds (4, 5) pick their blending by the side that faces the camera: drawn in every pass (group 4)
-    buckets[lit ? 4 : groupOf(texture)].push(i);
+    buckets[lit ? 4 : additive ? 1 : groupOf(texture)].push(i);
   });
 
   const count = buckets.reduce((n, b) => n + b.length * 3, 0);
@@ -524,5 +532,5 @@ export function buildModelMesh(model: Uint8Array[], decoded: { triangles: Piece[
 export function objectMesh(d: ObjectDraw, layers: Map<number, number>): WorldMesh {
   if (d.quads) return flatMesh(d.quads, layers.get(d.tpag ?? 0));
   const decoded = decodeModelFrame(d.model, d.frame, d.next);
-  return buildModelMesh(d.model, d.clip ? { triangles: cutTriangles(decoded.triangles, d.mode, ...d.clip) } : decoded, layers, d.light !== null);
+  return buildModelMesh(d.model, d.clip ? { triangles: cutTriangles(decoded.triangles, d.mode, ...d.clip) } : decoded, layers, d.light !== null, d.kind === ADDITIVE_KIND);
 }

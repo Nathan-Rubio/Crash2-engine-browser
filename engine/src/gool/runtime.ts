@@ -3045,7 +3045,7 @@ export class GoolRuntime {
     this.markLevel(ram.r32(ram.r32(G.levelHeader) + 8));
     const zoneEid = ram.r32(rec + 0x24);
     if (this.checkpointCamera) this.checkpointCamera.place(zoneEid, ram.r32(rec + 0x28), ram.r32(rec + 0x2c), bonus ? 0x1a : 0x1b);
-    else ram.w32(G.currentZone, this.zone(zoneEid));
+    else this.enterZone(this.zone(zoneEid));
     const player = ram.r32(G.player);
     if (!player) this.count("level_restore_checkpoint: no player to put back (gool_object_spawn 8006CB48)");
     else {
@@ -3069,6 +3069,17 @@ export class GoolRuntime {
     }
     this.attemptReset(false);
     ram.w32(CK.sinceCheckpoint, ram.r32(rec + 0x103c));
+  }
+
+  /**
+   * g_currentZone, and what camera_set_path's FUN_80020998 (80020608) takes from the zone's header: +0x29C into
+   * g[30] (8006CBE8), before the spawn queue runs. The scripts test two of its bits: 0x800, a side-view zone (enemies
+   * face and turn another way there, and the ones by an ice wall make their reflection), and 0x400000.
+   */
+  enterZone(zone: number): void {
+    const { ram } = this;
+    ram.w32(G.currentZone, zone);
+    if (zone) ram.w32(0x8006cbe8 | 0, ram.r32(ram.r32(zone + 0x10) + 0x29c));
   }
 
   /** entity_flags_mark_level (8001F858): flag 8 on the entities of `level` in g_entityRecords. */

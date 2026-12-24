@@ -72,7 +72,7 @@ function fresh(f: string): Run | null {
     if (player) break;
   }
   if (!player || entryName(rt.entryOf(player)) !== "WillC") return null;
-  ram.w32(G.currentZone, start);
+  rt.enterZone(start);
   const run: Run = {
     rt,
     player,
@@ -80,7 +80,7 @@ function fresh(f: string): Run | null {
       rt.physics.setPad(pad);
       rt.frame();
       const z = ram.r32(player + 0x18);
-      if (z) ram.w32(G.currentZone, z);
+      if (z) rt.enterZone(z);
     },
   };
   for (let i = 0; i < WARM_UP; i++) run.frame(0);
@@ -152,7 +152,7 @@ function setUp(f: string, c: { zone: number; n: number }): (Run & { obj: number 
   const z = rt.zone(c.zone);
   const obj = rt.spawnEntity(z, c.n);
   if (!(obj < -0xfe)) return null;
-  ram.w32(G.currentZone, z);
+  rt.enterZone(z);
   ram.w32(player + 0x18, z);
   place(rt, player, pos(rt, obj));
   // a few frames for the object to settle into its first state and register its box

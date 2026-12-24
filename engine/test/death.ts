@@ -146,7 +146,7 @@ for (const f of files) {
     const [eid, n, number] = found;
     cam.place(eid, 0, 0, 0);
     const z = rt.zone(eid);
-    ram.w32(G.currentZone, z);
+    rt.enterZone(z);
     const item = ram.r32(z + 0x10 + 4 * (ram.r32(ram.r32(z + 0x10) + 0x184) + ram.r32(ram.r32(z + 0x10) + 0x188) + n));
     const id = rt.propInt(item, 0x9f);
     let c = ram.r32(G.entityFlags + 4 * id) & 1 ? rt.findByEntity(id << 8) : 0;

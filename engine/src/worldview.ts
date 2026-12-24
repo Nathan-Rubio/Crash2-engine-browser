@@ -14,7 +14,7 @@ import { TABLE_HEAD, WORLD_STRIDE, type PrimitiveList, type WorldMesh } from "./
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player, shrunkProjection } from "./player.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
-import { objectMesh, type ObjectDraw } from "./objmesh.ts";
+import { ADDITIVE_KIND, objectMesh, type ObjectDraw } from "./objmesh.ts";
 import { listedTriangles, type DrawLists } from "./slst.ts";
 import type { ParticleField } from "./effects.ts";
 
@@ -71,6 +71,7 @@ uniform ivec3 uLightA;
 uniform ivec3 uLightB;
 // emitter kinds 4 and 5 (objmesh.ts ModelLight, 8004075C / 80040948): 0 for the others
 uniform int uKind;
+uniform bool uAdditive;     // emitter kind 2 (8003FB84): every polygon in blend mode 1
 uniform ivec3 uLightRow1;   // light matrix rows 1 and 3 in model space
 uniform ivec3 uLightRow3;
 uniform ivec3 uLightFar;    // the flash colour bytes (far colour, setup 8004351C)
@@ -250,7 +251,7 @@ void main() {
   uint corner = (aTexture >> 12) & 3u;
   uint base = uModel ? (aTexture >> 14) & 0xffffu : aTexture >> 14;
   vTexture = uvec4(0u);
-  vBlend = 3;
+  vBlend = uAdditive ? 1 : 3;
   vUv = vec2(0.0);
   if (texture == 0u) return;
   // the distance table index: the sum of the three screen depths >> 11 (past the table: its last entry)
@@ -286,7 +287,7 @@ void main() {
   }
   uint layer = word(base + 2u + ((page >> 10) & 7u));
   vTexture = uvec4(layer, ((page >> 7) & 3u) | ((page & 3u) << 2), (clut & 0x3fu) * 16u, (clut >> 6) & 0x7fu);
-  vBlend = int((page >> 5) & 3u);
+  if (!uAdditive) vBlend = int((page >> 5) & 3u);
 }`;
 
 // Pages are raw 64 KB chunks, 512 bytes x 128 rows. Like the PS1 GPU: find the texel, then its palette entry.
@@ -304,6 +305,7 @@ uniform bool uFlip;    // a mirrored object: the other winding is the front
 // blend mode (bits 0) are drawn additive from the front, and from behind opaque (kind 4) or subtractive (kind 5);
 // with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
 uniform int uKind;
+uniform bool uAdditive; // emitter kind 2: untextured polygons blend too
 uniform ivec4 uSplit;  // render mode 6 (see the vertex shader): the part where level − y >= 0 takes vSplitColor
 uniform int uSplitPart; // 1: only the part above the level; 2: only the part under it (each has its own depth shift)
 flat in int vFlatBlack;
@@ -336,7 +338,7 @@ void main() {
     color = vec4(0.0, 0.0, 0.0, uMode == 3 ? 0.0 : 1.0);
     return;
   }
-  bool semi = false;
+  bool semi = uAdditive && vTexture.x == 0u;
   vec3 shade = uKind != 0 ? (front ? vFront : vBack) : uSplit.x != 0 && float(uSplit.y) - vSplitY >= 0.0 ? vSplitColor : vColor;
   vec3 rgb = shade;
   if (uTextured && vTexture.x != 0u) {
@@ -509,7 +511,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uSplit", "uSplitRow", "uSplitPart", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uAdditive", "uSplit", "uSplitRow", "uSplitPart", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
       "uWaveCam", "uNear", "uPulse", "uLightA", "uLightB"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
@@ -969,6 +971,7 @@ export class WorldView {
     gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
     gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
     gl.uniform1i(u.uKind, d.light ? d.kind : 0);
+    gl.uniform1i(u.uAdditive, Number(d.kind === ADDITIVE_KIND && !d.quads));
     gl.uniform4i(u.uSplit, d.water?.[0] ?? 0, d.water?.[1] ?? 0, d.water?.[2] ?? 0, d.water?.[3] ?? 0);
     if (d.water?.[0] === 2) gl.uniform3f(u.uSplitRow, d.matrix[1], d.matrix[5], d.matrix[9]);
     if (d.light) {
@@ -1015,6 +1018,7 @@ export class WorldView {
     gl.uniform1i(u.uModel, 0);
     gl.uniform1i(u.uFlip, 0);
     gl.uniform1i(u.uKind, 0);
+    gl.uniform1i(u.uAdditive, 0);
     gl.uniform4i(u.uSplit, 0, 0, 0, 0);
   }
 

@@ -1635,7 +1635,7 @@ list), as `GoolRuntime.zone()` does: before 2026-12-16 the page and the collisio
 `resolve()`, so entity_path_eval found no zone origin and their objects (fireflies, the warp-in gate) started near
 (0, 0, 0). With that fixed, the level start plays Crash's warp-in.
 
-**Not yet:** render modes 6, 8 and 10 and emitter kinds 1 and 2 (section "Object render modes and emitters"), the
+**Not yet:** render modes 6, 8 and 10 and emitter kind 1 (section "Object render modes and emitters"), the
 box screen test 80041D14 (everything queued is drawn). (Sprites and text: done 2026-12-19.) (An earlier note
 here said FUN_800214D0 sets modes 8 / 0xC: 800214D0 is inside FUN_80020A24, its flag 0x20 branch, and the 8 / 0xC go
 to 80062AE4 / 80062AE0, not to the object render mode.)
@@ -1820,8 +1820,31 @@ have y bit 2) stays lit while Crash is darkened; in the jungle the ground around
 to black, and with "Fog and light" off everything is lit. `test/objects.ts`: 4,115 mode 10 draws in 07 0C 25 27.
 Not compared with the real game.
 
-**Not yet:** emitter
-kinds 1 (80040B44: kind 0 unless command bit 24) and 2 (8003FB84), not seen.
+**Emitter kind 2: additive** (8003FB84, 2026-12-23): kind 0 (same culls, flash and slot), but every polygon is added to
+the picture: a textured one gets blend bits 1 in its record's word 1 (& ~0x600000 | 0x200000) and always GPU 0x36, an
+untextured one GPU 0x32 followed by a texture page word (0xE1000A20, the same blend mode). Seen: the crate hologram
+with the box count at the end of a level (0E: Bp10V at 55198, 9999, 54597, obj+0x122 = 2). Its script raises obj+0x26
+toward black as Crash comes near, so it fades away and leaves the numbers; drawn as kind 0 it turned into a black
+block over them. In the engine: `objmesh.ts` ADDITIVE_KIND (all polygons in the mesh's group 1), `worldview.ts`
+uAdditive.
+
+**Not yet:** emitter kind 1 (80040B44), not seen: kind 0 unless command bit 24, then the near fade of zone flag 0x40
+(reach 728 from depth 600, toward black, skipped when all black) and always GPU 0x36.
+
+## Ice walls and g[30] (2026-12-23)
+
+camera_set_path's FUN_80020998 (called at 80020608 when the zone changed, after g_currentZone is stored and before
+the last spawn queue run at 80020820) copies the zone's word +0x29C to 8006CBE8, the GOOL global g[30]. Scripts of 26
+kinds read it, for two bits: 0x800 (side-view zones) and 0x400000 (WillC only). It is `runtime.ts` enterZone; before,
+g[30] was always 0. (GOOL immediates are << 8, so `and pop, #8` in a listing tests 0x800.)
+
+**The ice walls** (0E Snow Go's side-view part, 13): there the enemies and crates (PengC, SealC, PorcC, SmasC, BoxsC) do not take
+render mode 12, the floor reflection, but spawn PartC subtype 28 (state 36), as WillC does for Crash. Each
+frame, while g[30] & 0x800 and g[119] (the zone render flags) & 0x1000, it copies its parent's animation, place, turn
+and scale with scale x negated, the yaw turned over and z = 2 · g[93] − z; g[93] (8006CCE4) is property 0x297's first
+value, which is the ice height on floors and the wall's z here (−102400 = −400 in 0E). So the reflection is an ordinary
+object behind the wall, seen through the wall's see-through polygons. `test/snowgo.ts` checks both this and the crate
+hologram. Still not compared with the real game.
 
 ## Sprites and text (2026-12-19; Ghidra headless; `engine/src/sprites.ts`)
 

@@ -69,7 +69,7 @@ for (const f of files) {
     continue;
   }
   const name = entryName(rt.entryOf(player));
-  ram.w32(G.currentZone, start);
+  rt.enterZone(start);
   // the start zone and its neighbours (header +0x194), as the game's spawn queue (8001A23C) draws from them
   const near = [start];
   const h = ram.r32(start + 0x10);
@@ -90,7 +90,7 @@ for (const f of files) {
     rt.frame();
     if (ram.r32(G.player) !== player || ram.r32(player + 4) !== 3) break;
     const zone = ram.r32(player + 0x18);
-    if (zone) ram.w32(G.currentZone, zone);
+    if (zone) rt.enterZone(zone);
     seen.add(zone);
     const flags = ram.r32(player + 0xa8);
     if (flags & 1) landed++;

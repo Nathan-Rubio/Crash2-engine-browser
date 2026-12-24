@@ -69,7 +69,7 @@ function fresh(f: string): Run | null {
     if (player) break;
   }
   if (!player || entryName(rt.entryOf(player)) !== "WillC") return null;
-  ram.w32(G.currentZone, start);
+  rt.enterZone(start);
   const near = [start];
   const h = ram.r32(start + 0x10);
   for (let i = 0; i < Math.min(8, ram.r32(h + 0x190)); i++) {
@@ -85,7 +85,7 @@ function fresh(f: string): Run | null {
       rt.physics.setPad(pad);
       rt.frame();
       const z = ram.r32(player + 0x18);
-      if (z) ram.w32(G.currentZone, z);
+      if (z) rt.enterZone(z);
     },
   };
   for (let i = 0; i < WARM_UP; i++) run.frame(0);

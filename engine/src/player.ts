@@ -80,7 +80,7 @@ export class Player {
         run: (zoneEid, only) => {
           const z = this.zone(zoneEid);
           // camera_set_path sets g_currentZone before it runs the queue
-          if (only === -1) ram.w32(G.currentZone, z);
+          if (only === -1) rt.enterZone(z);
           queue.run(z, only);
         },
       };
@@ -141,7 +141,7 @@ export class Player {
       if (this.obj) break;
     }
     if (!start || this.camera) return;
-    ram.w32(G.currentZone, start);
+    rt.enterZone(start);
     // the start zone and its neighbours (header +0x194, the first 8), which the game's spawn queue (8001A23C) draws from
     const near = [start];
     const h = ram.r32(start + 0x10);
@@ -183,7 +183,7 @@ export class Player {
   ): void {
     if (!this.obj) return;
     const rt = this.rt;
-    if (zoneEid !== null) rt.ram.w32(G.currentZone, this.zone(zoneEid));
+    if (zoneEid !== null) rt.enterZone(this.zone(zoneEid));
     // camera_update (80026CA0), when it ran this frame, set g_gameMode (8006CBB4) from the zone flags
     if (gameMode !== null) rt.ram.w32(0x8006cbb4 | 0, gameMode);
     rt.ram.w32(0x80060914 | 0, steerYaw);

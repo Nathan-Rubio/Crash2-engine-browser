@@ -65,7 +65,7 @@ for (const id of ids) {
   const steps0 = rt.steps, native0 = rt.cpu.steps;
   for (const eid of zones) {
     const z = rt.zone(eid);
-    ram.w32(G.currentZone, z);
+    rt.enterZone(z);
     for (let n = 0; n < entities(z); n++) {
       const r = rt.spawnEntity(z, n);
       if (r < -0xfe) spawned++;
