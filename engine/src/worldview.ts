@@ -80,7 +80,7 @@ uniform ivec4 uSpec[32];    // the highlight table at 8005C650, four bytes to an
 // uSplitRow); y = the level; z = shift; w = mask. Under the level the colours are (colour >> shift) & mask
 uniform ivec4 uSplit;
 uniform vec3 uSplitRow;
-// a screen-space object's ordering-table offset as a depth: the depth test sees it uDepthShift further (objmesh.ts
+// an object's ordering-table offset as a depth: the depth test sees it uDepthShift further (objmesh.ts
 // order), within the view's near and far planes
 uniform float uDepthShift;
 out vec3 vColor;
@@ -168,7 +168,9 @@ void main() {
   gl_Position = uMatrix * vec4(position, 1.0);
   if (uModel) gl_Position.x += aFirst.z * 3.0 / 256.0 * gl_Position.w; // render mode 8 (8003EA6C), of 512 across
   if (uModel && uDepthShift != 0.0) {
-    float f = clamp(gl_Position.w + uDepthShift, ${NEAR + 1}.0, ${FAR * 0.99}.0);
+    // pushed past the near plane it stays just inside it (the game's nearest slot is still drawn), unless the vertex
+    // itself is nearer than that
+    float f = min(max(gl_Position.w + uDepthShift, min(gl_Position.w, ${NEAR + 1}.0)), ${FAR * 0.99}.0);
     gl_Position.z = (${(FAR + NEAR) / (FAR - NEAR)} + ${(-2 * FAR * NEAR) / (FAR - NEAR)} / f) * gl_Position.w;
   }
   if (!uModel && uRenderer == 0x20) {
@@ -303,6 +305,7 @@ uniform bool uFlip;    // a mirrored object: the other winding is the front
 // with a blend mode they are opaque, and kind 5 drops one-sided ones from behind (80040AE4); kind 4 never culls.
 uniform int uKind;
 uniform ivec4 uSplit;  // render mode 6 (see the vertex shader): the part where level − y >= 0 takes vSplitColor
+uniform int uSplitPart; // 1: only the part above the level; 2: only the part under it (each has its own depth shift)
 flat in int vFlatBlack;
 in float vBlack;
 flat in vec3 vFront;
@@ -327,6 +330,7 @@ void main() {
   if (uKind == 0 ? vOneSided != 0u && !front : uKind == 5 && vOneSided != 0u && vBlend != 0 && !front) discard;
   int blend = uKind == 0 ? vBlend : vBlend != 0 ? 3 : front ? 1 : uKind == 5 ? 2 : 3;
   if (vBlack > 0.9999) discard;
+  if (uSplitPart != 0 && (float(uSplit.y) - vSplitY >= 0.0) != (uSplitPart == 2)) discard;
   if (vFlatBlack != 0) {
     if (uMode != -1 && uMode != 3) discard; // opaque
     color = vec4(0.0, 0.0, 0.0, uMode == 3 ? 0.0 : 1.0);
@@ -505,7 +509,7 @@ export class WorldView {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
     this.program = program;
-    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uSplit", "uSplitRow", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
+    for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uSplit", "uSplitRow", "uSplitPart", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
       "uWaveCam", "uNear", "uPulse", "uLightA", "uLightB"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
@@ -926,11 +930,23 @@ export class WorldView {
       const mesh = this.objectGpu(d);
       this.setObject(d, reflections);
       const matrix = this.objectMatrix(d, view, reflections);
-      // a screen-space object's depth against the world comes from the ordering table only: offset b slots is 32·b / 3
-      // of depth (three SZ / 32)
-      if (d.screen) gl.uniform1f(u.uDepthShift, (-32 * (slotBase(d, h) - 1904)) / 3 || 0.001);
-      this.draw(mesh, matrix, false, what === "solid" || what === "blended" ? what : "both");
-      if (d.screen) gl.uniform1f(u.uDepthShift, 0);
+      // the ordering-table offset against the world and the other objects: b slots nearer is 32·b / 3 of depth (three
+      // SZ / 32). The part under the water (mode 6) and the reflection (mode 12) have an offset of their own
+      const part = what === "solid" || what === "blended" ? what : "both";
+      const under = d.under ?? d.order;
+      const drawAt = (order: number) => {
+        gl.uniform1f(u.uDepthShift, (-32 * (slotBase(d, h) - d.order + order - 1904)) / 3);
+        this.draw(mesh, matrix, false, part);
+      };
+      if (reflections) drawAt(under);
+      else if (d.water && under !== d.order) {
+        gl.uniform1i(u.uSplitPart, 1);
+        drawAt(d.order);
+        gl.uniform1i(u.uSplitPart, 2);
+        drawAt(under);
+        gl.uniform1i(u.uSplitPart, 0);
+      } else drawAt(d.order);
+      gl.uniform1f(u.uDepthShift, 0);
       if (d.obj === this.player?.object) crash = true;
     }
     this.endObjects();

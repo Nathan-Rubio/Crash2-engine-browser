@@ -33,11 +33,14 @@ const frame = (held: number) => {
 };
 for (let i = 0; i < 150; i++) frame(0);
 let waded = 0, fastest = 0, out = -1, dry = 0;
+const slots = new Set<string>();
 for (let i = 0; i < 400; i++) {
   frame(PAD.up | (i % 40 < 6 ? PAD.cross : 0));
   const state = ram.r32(crash + 0x1c), speed = ram.r32(crash + 0x104), wet = (ram.r32(crash + 0xa8) & IN_WATER) !== 0;
   if (state === 9 && wet) {
     waded++;
+    // his ordering-table offsets above and under the mud: obj+0x118 (24) + the zone's 80062AD0 (50) / AD4 (-1000)
+    for (const d of player.draws()) if (d.obj === crash && d.water) slots.add(`${d.order} ${d.under}`);
     fastest = Math.max(fastest, speed);
   }
   if (waded && !wet && state === 4 && speed === 700000 && out < 0) out = i;
@@ -48,6 +51,7 @@ const bad = (what: string) => (problems++, console.log(`PROBLEM: ${what}`));
 if (!dry) bad("Crash never ran on dry ground first");
 if (!waded) bad("Crash does not wade in the mud");
 if (fastest > 300000) bad(`wading at speed ${fastest}`);
+if ([...slots].join() !== "74 -976") bad(`Crash's slot offsets in the mud: ${[...slots].join(", ") || "none"}`);
 if (out < 0) bad("Crash does not run again after the mud");
 for (const f of player.runtime.faults) bad(`script fault: ${f}`);
 console.log(`waded ${waded} frames at up to ${fastest}, running again at frame ${out}`);

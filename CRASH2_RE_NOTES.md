@@ -1233,7 +1233,7 @@ the centre). The five ring sprites (state 20, texture page Car1T, blend mode 1 =
 after the other, each with its solid and see-through texels: the rings came first, wrote no depth, and the disc covered
 them. Now (`worldview.ts` render) the solid texels of the world and of all objects are drawn first, then the world's
 see-through texels, then the objects' from the farthest slot to the nearest. Still simpler than the game: the world's
-see-through polygons are not sorted among the objects', and world-space objects are depth-tested without obj+0x118.
+see-through polygons are not sorted among the objects'.
 
 **Collision at the doors:** walkable floor (class 1, 0..112) runs out along each portal's angle past 4350 units;
 the door frames on either side are solid ground cells (value 0, from 112 up to 2025). Crash pressed against the left
@@ -1733,14 +1733,31 @@ by their scripts at the screen points of the portals (vector sub-op 1's projecti
 SZ3) / 32, held to 0-2047 (8003DC88 → scratch 240, 8003EBEC..8003EC64; modes that use 8004379C take record words
 0x12 / 0x13 = obj+0x118 + 80062AD0 / AD4 instead). A larger offset sorts the object nearer. Offsets are used
 everywhere: Crash +24 to +40, the warp-in rings −10 / −50, crates and enemies +24, the shadow −2 or +24..40, Cry2V −80,
-the title backdrop −2048 (always slot 0, the back). The engine keeps the depth buffer for the world and world-space
-objects and ignores the offset there; only screen-space objects, whose depth means nothing in the world, take it, as a
-camera depth 32 · offset / 3 further (three SZ per slot / 32), held within the view's near and far planes (`worldview.ts`
-uDepthShift). That alone loses the order when several are held at the near plane, so since 2026-12-22 the screen-space
+the title backdrop −2048 (always slot 0, the back). The engine keeps the depth buffer, and every object takes its offset
+as a camera depth 32 · offset / 3 nearer (three SZ per slot / 32), held within the view's near and far planes
+(`worldview.ts` uDepthShift; world-space objects since 2026-12-23, see below). For screen-space objects that alone loses the order when several are held at the near plane, so since 2026-12-22 the screen-space
 objects are also drawn after the others, sorted by their slot (`screenOrder`; models and sprites from 1904, text from
 0x800 − H / 2, 80018900), in the order the game links them within a slot. Seen on the save menu's ENTER NAME screen
 (CardC, H = 491): the grid's letters have offset 200 (slot 1957), the selected letter 600 (slot 2357, held to 2047), so
-it is in front; before, both ended at the near plane and the grid was drawn over it. This assumes the world's polygons use the same slot base (1904); not checked in the world renderer.
+it is in front; before, both ended at the near plane and the grid was drawn over it. The world's polygons use the same
+base: 1904 − ΣSZ / 32 (triangles 800424E4..8004252C, quads 800427A4: the last three vertices), held at 0.
+
+**World-space objects take the offset too (2026-12-23).** Until then they were drawn at their real depth, so what the
+game lifts over a surface by its offset alone fought with it or sank into it:
+- Turtle Woods' rat pits (zones 26, 31, 34_uZ): the holes (SwarC subtype 2 → state 9, flat sprites, offset 0x30) lie
+  exactly in the floor's plane. In the pits of 31 and 34 the visible part of a hole jumped between 11,000 and 234
+  pixels from one frame to the next while the camera moved; now it is whole in every frame.
+- The warp room's signs: the crystal (Cry1V) and gems (Ge10V) are FruiC objects in the world, offset +40, half sunk in
+  the sign. Now they are in front of it. The crystal's glow (Cry2V, PartC, offset −40) is hidden by the sign, as in the
+  game: its polygons' slots are 1389-1403, the sign's there 1421-1459, the crystal's 1471-1482.
+- Also: Crash's shadow (+24) no longer disappears in uneven ground (1E, 21, 23), Ripper Roo's floor marks (06) show.
+Modes 6 and 12 have two offsets (8001B488 → record words 0x12 / 0x13, 8004379C → scratch 240 / 244 / 248): obj+0x118 +
+80062AD0 for the object, and + 80062AD4 for the part under the water (8003F59C: 244 where level − y < 0, else 248) or
+for the reflection; mode 12 on another object than Crash: the reflection takes obj+0x118 − 200 (8001B64C). On the disc
+AD0 / AD4 are 50 / −1000 in 1E (what is in the mud goes behind everything), 40 / −200 in 0A and 0D, 30 to 60 / −120 in
+19, 20 and 21, 40 / −100 in 1D and 22, 0 / −100 on the ice (0E, 11, 13, 1D, 22). `ObjectDraw.order` / `under`; the
+engine draws a mode 6 object in two halves (`uSplitPart`), each at its own depth. `test/mud.ts` checks Crash's two.
+The game compares whole polygons by their average depth, the engine every pixel, so edges can still differ a little.
 
 **Mode 6: objects in water** (8003FF14 same frame / 80040FC4 between frames; prep 800432F4 puts record words 0x15 /
 0x16 / 0x17 in scratch 292 / 300 / 304: the water height (<< 4), a shift and a colour mask, from the object when

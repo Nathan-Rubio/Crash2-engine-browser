@@ -59,9 +59,15 @@ export interface ObjectDraw {
   screen: boolean;
   /**
    * obj+0x118: the object's ordering-table offset. The emitters put a polygon in slot (obj+0x118 + 1904) − (SZ1 + SZ2
-   * + SZ3) / 32, held to 0-2047 (8003DC88, 8003EBEC), so a larger offset sorts it nearer.
+   * + SZ3) / 32, held to 0-2047 (8003DC88, 8003EBEC), so a larger offset sorts it nearer. In modes 6 and 12 the
+   * zone's 80062AD0 is added (record word 0x12, 8001B488, through 8004379C).
    */
   order: number;
+  /**
+   * Modes 6 and 12: the offset (record word 0x13) of the part under the water, or of the reflection: obj+0x118 +
+   * 80062AD4 (8001B4A0), and for mode 12 on another object than Crash obj+0x118 − 200 (8001B64C). Else like `order`.
+   */
+  under?: number;
   /** Emitter kinds 4 and 5 (gems, crystals, ...): the two light rows in model space, for the shader. */
   light: ModelLight | null;
   /**
@@ -296,6 +302,8 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     // the others the floor under them, obj+0xFC
     let mirror: number | null = null;
     let drawMode = mode;
+    const offset = ram.r32(obj + 0x118) | 0;
+    let under = offset + (ram.r32(0x80062ad4 | 0) | 0);
     if (mode === 12) {
       const scaleY = modelHeader(model.items[0]).scale[1];
       const y = ram.r32(obj + 0x64) | 0;
@@ -305,7 +313,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
         const zone = ram.r32(0x800608cc | 0);
         const ok = (ram.r32(0x80062ad8 | 0) & 0x1000) !== 0 && !(ram.r32((ram.r32(zone + 0x10) + 0x29c) | 0) & 0x800);
         floor = ok && ice - 0x3200 <= y && ice - 0x3200 <= (ram.r32(obj + 0x13c) | 0) ? ice : null;
-      }
+      } else under = offset - 200;
       if (floor === null) drawMode = 1;
       else if (scaleY) mirror = ((Math.trunc(Math.imul((floor - y) | 0, 0x20) / scaleY) & 0xfffe) << 16) >> 16;
     }
@@ -329,6 +337,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
       const cut = waterLevel(ram, obj);
       if (cut) water = [cut[0], cut[1], shift, mask];
     }
+    const zoned = drawMode === 6 || drawMode === 12;
     out.push({
       obj,
       key: `${entryName(svtx.eid)}:${fi}:${ni}:${entryName(model.eid)}${light ? ":lit" : ""}${clip ? `:cut${mode}:${clip}` : ""}`,
@@ -343,7 +352,8 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
       clip,
       water,
       screen,
-      order: ram.r32(obj + 0x118) | 0,
+      order: zoned ? offset + (ram.r32(0x80062ad0 | 0) | 0) : offset,
+      under: zoned ? under : offset,
       light,
       mirror,
     });
