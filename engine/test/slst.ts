@@ -4,13 +4,14 @@
 // the changes from the first point ends on the whole list stored for the last one, removing the ids they name; every
 // id names a world of the zone and a triangle or quad of it that can be drawn (scenery.ts oddPolygon); no polygon is
 // listed twice, but for polygon 0 of world 0, which some lists repeat
-// as filler (counted).
+// as filler (counted). And what the engine adds in a list's gaps (`under`): nothing the list has, polygons that can be
+// drawn, and the other half of every quad listed by one half.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { entryName, loadNsf } from "../src/nsf.ts";
 import { readZones } from "../src/gamecamera.ts";
 import { decodeScenery, oddPolygon, type Scenery } from "../src/scenery.ts";
-import { applyChanges, wholeList } from "../src/slst.ts";
+import { applyChanges, DrawLists, wholeList } from "../src/slst.ts";
 import { propertyInt } from "../src/entity.ts";
 
 const dir = process.argv[2];
@@ -19,7 +20,7 @@ if (!dir) {
   process.exit(2);
 }
 const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => /S0*[0-9A-F]+\.NSF$/i.test(f)).sort((a, b) => a.slice(-6).localeCompare(b.slice(-6)));
-let zeros = 0;
+let zeros = 0, added = 0;
 let problems = 0, paths = 0, points = 0, ids = 0, share = 0;
 const kinds = [0, 0, 0, 0];
 const bad = (what: string) => {
@@ -70,6 +71,21 @@ for (const f of files) {
           seen.add(key);
         }
       }
+      const lists = new DrawLists(nsf);
+      const parts = (v: number) => (v >> 11) & 3 || 1, polygon = (v: number) => (v & 0xe7ff) | (v & 0x1800 ? 0x10000 : 0);
+      for (let i = 0; i < path.points; i++) {
+        const drawn = new Map<number, number>();
+        for (const v of lists.at(eid, i)!) drawn.set(polygon(v), (drawn.get(polygon(v)) ?? 0) | parts(v));
+        const under = lists.under(eid, i);
+        added += under.length;
+        for (const v of under) {
+          const w = zw[v >> 13], poly = (v & 0x7ff) + (v & 0x1800 ? w?.tris ?? 0 : 0);
+          if (!w || poly >= w.s.polys.length || w.odd[poly]) said.push(`point ${i}: ${v.toString(16)} under the list cannot be drawn`);
+          if ((drawn.get(polygon(v)) ?? 0) & parts(v)) said.push(`point ${i}: ${v.toString(16)} is under the list and in it`);
+          drawn.set(polygon(v), (drawn.get(polygon(v)) ?? 0) | parts(v));
+        }
+        for (const [p, have] of drawn) if (p & 0x10000 && have !== 3) said.push(`point ${i}: half of ${p.toString(16)} is missing`);
+      }
       const end = wholeList(entry.items[entry.items.length - 1]);
       if (end.length !== list.length || end.some((v, i) => v !== list[i] && ((v | list[i]) & 0xe7ff)))
         said.push(`the walk does not end on the last list (${list.length} / ${end.length}): ${[...end].map((v, i) => [i, v, list[i]]).filter(([, v, w]) => v !== w).slice(0, 4).map((x) => x.map((n) => n?.toString(16)).join(" ")).join(", ")}`);
@@ -81,5 +97,6 @@ for (const f of files) {
 }
 console.log(`${paths} paths, ${points} points, ${Math.round(ids / points)} ids a list, ${Math.round((100 * share) / points)}% of the zone's polygons on average`);
 console.log(`triangles ${kinds[0]}, quad halves ${kinds[1]} and ${kinds[2]}, whole quads ${kinds[3]}; id 0 repeated ${zeros} times`);
+console.log(`${Math.round(added / points)} polygons added in the gaps a point`);
 console.log(problems ? `${problems} problems` : "no problems");
 process.exit(problems ? 1 : 0);

@@ -6,7 +6,7 @@
 // The solid objects (the list solids.ts keeps, filled by FUN_8002C324) take part in the floor (8002A554), the walls
 // (8002D6E4) and the ceiling (8002B57C), and make the contacts (FUN_8001A710) the scripts read in +0x58.
 // Turned (kind 1) solids: their faces' heights in solids.ts, their cuts in the wall map here (8002CC50).
-// On the river, boulder and bear-ride paths the move is first held inside the level's channel (channel.ts, 8002E884).
+// On the river, boulder and bee-level paths the move is first held inside the level's channel (channel.ts, 8002E884).
 import type { GoolRuntime } from "./runtime.ts";
 import { holdInChannel } from "./channel.ts";
 import { boxesOverlap, sliceBox } from "./solids.ts";

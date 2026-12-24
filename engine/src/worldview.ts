@@ -20,6 +20,8 @@ import type { ParticleField } from "./effects.ts";
 
 const FRAME = 1 / 30; // world animation runs on game frames, 30 per second
 const NEAR = 30, FAR = 300000;
+/** From this screen depth on, what a draw list leaves out is drawn by depth (see slst.ts `under`). */
+const FAR_GAPS = 4000;
 const FOCAL = 1 / Math.tan((50 * Math.PI) / 360); // 50 degrees of vertical field of view
 // The view shows the middle 216 lines of the PS1's 512 x 240 screen at 4:3, as the Crash 1 viewer does
 const SCREEN_HALF = 120;
@@ -84,6 +86,7 @@ uniform vec3 uSplitRow;
 // an object's ordering-table offset as a depth: the depth test sees it uDepthShift further (objmesh.ts
 // order), within the view's near and far planes
 uniform float uDepthShift;
+uniform float uBeyond;
 out vec3 vColor;
 flat out int vFlatBlack; // 0x800004: no light reaches the polygon's first vertex and no vertex is marked
 out float vBlack;          // 0x200 / 0x40: the near fade left this vertex black (all of them: the polygon is skipped)
@@ -163,6 +166,11 @@ void main() {
     if ((marks & 1u) != 0u) position.xz += waterWave(position);
     if ((marks & 2u) != 0u && uWaterColor != 0u)
       vColor = vec3(float(uWaterColor & 255u), float((uWaterColor >> 8) & 255u), float((uWaterColor >> 16) & 255u)) / 255.0;
+  }
+  // what a draw list leaves out (slst.ts under): only polygons this far away, and none the waves move
+  if (uBeyond > 0.0 && ((uMatrix * vec4(aDepthPoint, 1.0)).w < uBeyond || (uRenderer == 0x200 && (marks & 4u) != 0u))) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
   }
   // 0x200: marked vertices (y bit 2) move up by the wave byte at ((x + y) >> 4) & 15, world x + y (80043B74)
   if (!uModel && uRenderer == 0x200 && (marks & 1u) != 0u)
@@ -427,8 +435,12 @@ interface Gpu {
    * A world's triangles in the game's current draw list: the vertex indices, by group; and that list. `waves`: without
    * the polygons drawWaves draws.
    */
-  listed?: { buffer: WebGLBuffer; groups: WorldMesh["groups"]; list: Uint16Array; world: number; waves: boolean };
+  listed?: Listed;
+  /** The same for what goes under that list's gaps (slst.ts `under`). */
+  under?: Listed;
 }
+
+interface Listed { buffer: WebGLBuffer; groups: WorldMesh["groups"]; list: Uint16Array; world: number; waves: boolean }
 
 /** The depth whose polygons go in ordering-table slot `slot` (1904 − (SZ1 + SZ2 + SZ3) / 32), within the view's planes. */
 const slotDepth = (slot: number) => Math.max(NEAR + 1, Math.min(FAR * 0.99, slot <= 0 ? FAR : ((1904 - slot) * 32) / 3));
@@ -521,7 +533,7 @@ export class WorldView {
     this.program = program;
     for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uAdditive", "uSplit", "uSplitRow", "uSplitPart", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
-      "uWaveCam", "uNear", "uPulse", "uLightA", "uLightB"]) {
+      "uWaveCam", "uBeyond", "uNear", "uPulse", "uLightA", "uLightB"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -603,6 +615,7 @@ export class WorldView {
     this.gl.deleteVertexArray(mesh.vao);
     this.gl.deleteBuffer(mesh.buffer);
     if (mesh.listed) this.gl.deleteBuffer(mesh.listed.buffer);
+    if (mesh.under) this.gl.deleteBuffer(mesh.under.buffer);
     this.gl.deleteTexture(mesh.table);
   }
 
@@ -848,13 +861,14 @@ export class WorldView {
 
   /**
    * Keeps a world to the polygons of the game's draw list (slst.ts), as world_render does; the depth buffer still
-   * orders them. `world`: its place in the zone's world records.
+   * orders them. `world`: its place in the zone's world records. `as`: the game's list, or what goes under its gaps.
    */
-  private keepListed(mesh: Gpu, list: Uint16Array, world: number, waves: boolean): void {
-    if (!mesh.pieces || (mesh.listed?.list === list && mesh.listed.world === world && mesh.listed.waves === waves)) return;
+  private keepListed(mesh: Gpu, list: Uint16Array, world: number, waves: boolean, as: "listed" | "under" = "listed"): void {
+    const kept = mesh[as];
+    if (!mesh.pieces || (kept?.list === list && kept.world === world && kept.waves === waves)) return;
     const gl = this.gl;
     const firsts = listedTriangles(list, world, mesh.pieces, mesh.triangles ?? 0, waves ? mesh.waved : undefined);
-    const buffer = mesh.listed?.buffer ?? gl.createBuffer()!;
+    const buffer = kept?.buffer ?? gl.createBuffer()!;
     gl.bindVertexArray(mesh.vao);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(firsts.flatMap((v) => [v, v + 1, v + 2])), gl.DYNAMIC_DRAW);
@@ -864,7 +878,7 @@ export class WorldView {
       while (at < firsts.length && firsts[at] < first + count) at++;
       return [3 * start, 3 * (at - start)];
     });
-    mesh.listed = { buffer, groups, list, world, waves };
+    mesh[as] = { buffer, groups, list, world, waves };
   }
 
   private waveOrder: {
@@ -894,7 +908,8 @@ export class WorldView {
         const kind = (id >> 11) & 3;
         const poly = (id & 0x7ff) + (kind ? mesh.triangles ?? 0 : 0);
         if (!mesh.waved[poly]) continue;
-        for (const half of kind === 3 ? [0, 1] : kind === 2 ? [1] : [0]) {
+        // of a quad listed in part, both halves (slst.ts `under`)
+        for (const half of kind ? [0, 1] : [0]) {
           const first = mesh.pieces[2 * poly + half];
           const key = `${id >> 13}:${first}`;
           if (first < 0 || added.has(key)) continue;
@@ -921,8 +936,6 @@ export class WorldView {
       gl.bindTexture(gl.TEXTURE_2D, run.mesh.table);
       gl.uniform1i(u.uMode, mode);
       gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_INT, 4 * run.from);
-      // the world's own index buffer (keepListed) belongs to its vertex array
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, run.mesh.listed?.buffer ?? null);
     };
     gl.enable(gl.BLEND);
     gl.depthMask(false);
@@ -944,19 +957,21 @@ export class WorldView {
   }
 
   /**
-   * `listed`: only the triangles keepListed kept. `part`: only the solid texels, or only the see-through ones. The
+   * `listed`: only the triangles keepListed kept, or those under them. `part`: only the solid texels, or only the see-through ones. The
    * see-through texels do not write depth, so whatever is solid behind them has to be in the picture first.
    */
-  private draw(mesh: Gpu, matrix: Float32Array, listed = false, part: "both" | "solid" | "blended" = "both"): void {
-    if (part === "blended" && [0, 1, 2, 4].every((g) => !(listed ? mesh.listed! : mesh).groups[g][1])) return;
+  private draw(mesh: Gpu, matrix: Float32Array, listed: boolean | "under" = false, part: "both" | "solid" | "blended" = "both"): void {
+    const kept = listed === "under" ? mesh.under! : listed ? mesh.listed! : null;
+    if (part === "blended" && [0, 1, 2, 4].every((g) => !(kept ?? mesh).groups[g][1])) return;
     const gl = this.gl;
     const u = this.uniforms;
     gl.bindVertexArray(mesh.vao);
+    if (kept) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, kept.buffer);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, mesh.table);
     gl.uniformMatrix4fv(u.uMatrix, false, matrix);
     const group = (g: number) => {
-      const [first, count] = (listed ? mesh.listed! : mesh).groups[g];
+      const [first, count] = (kept ?? mesh).groups[g];
       if (!count) return;
       if (listed) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 4 * first);
       else gl.drawArrays(gl.TRIANGLES, first, count);
@@ -1359,6 +1374,7 @@ export class WorldView {
     if (list) zone!.worlds.forEach((eid, i) => {
       const w = this.worlds.get(eid);
       if (w) this.keepListed(w, list, i, waves && !w.sky);
+      if (w && !w.sky) this.keepListed(w, this.lists!.under(place.eid, place.point), i, false, "under");
     });
     const skies = shown.filter((w) => w.sky);
     // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
@@ -1379,6 +1395,19 @@ export class WorldView {
     if (ram) gl.uniform3i(u.uDarkCam, ...([0, 1, 2].map((a) => ram.r32((0x800607f4 + 4 * a) | 0) >> 8) as [number, number, number]));
     const matrix = this.matrix(this.position);
     const draws = this.objectsShown ? (this.player?.draws() ?? []) : [];
+    const under = (beyond: number, part: "solid" | "blended") => {
+      gl.uniform1f(u.uBeyond, beyond);
+      for (const world of shown) if (!world.sky) this.draw(world, matrix, "under", part);
+      gl.uniform1f(u.uBeyond, 0);
+    };
+    // what the list leaves out for the game's smaller picture (slst.ts `under`), under everything listed: only its gaps
+    // show it. Once more by depth if it is far away, for gaps in front of something listed; not if it is near, where the
+    // game leaves out what would stand in the camera's way
+    if (listed) {
+      under(0, "solid");
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      under(FAR_GAPS, "solid");
+    }
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
     // floor's solid texels hide them and its see-through ones blend over them
     if (!ordered) this.drawObjects(matrix, draws, "reflections");
@@ -1389,6 +1418,7 @@ export class WorldView {
     if (!ordered) crash = this.drawObjects(matrix, draws, "solid");
     if (waves) this.drawWaves(zone!.worlds.map((eid) => this.worlds.get(eid)), list!, matrix);
     for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "blended");
+    if (listed) under(FAR_GAPS, "blended");
     if (ordered) this.drawOrdered(matrix, draws, fields);
     else {
       this.drawObjects(matrix, draws, "blended");

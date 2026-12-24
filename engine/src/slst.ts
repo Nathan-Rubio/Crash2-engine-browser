@@ -103,11 +103,15 @@ export function listedTriangles(
   return [...firsts].sort((a, b) => a - b);
 }
 
+/** How many points of the path before and after the camera's `DrawLists.under` looks at. */
+const NEAR_POINTS = 6;
+
 /** The lists of the path being followed, worked out point by point as they are asked for. */
 export class DrawLists {
   private readonly nsf: Nsf;
   private eid = 0;
   private lists: Uint16Array[] = [];
+  private filler: { list: Uint16Array; under: Uint16Array } | null = null;
 
   constructor(nsf: Nsf) {
     this.nsf = nsf;
@@ -125,5 +129,32 @@ export class DrawLists {
     for (let i = this.lists.length; i <= last; i++)
       this.lists.push(items[i][2] & 1 ? applyChanges(this.lists[i - 1], items[i]) : wholeList(items[i]));
     return this.lists[last];
+  }
+
+  /**
+   * Not in the game: what to put under a point's list where it leaves the picture open. The lists were made for the
+   * game's 512 x 240 picture and leave out what shows there as less than a pixel or two, mostly far ground: often one
+   * half of a quad, the other half being listed. In a larger picture those are gaps of several lines that come and go
+   * from point to point. These are the other halves of the quads listed in part, and the polygons (whole quads) that the
+   * lists of the next few points on both sides name and this one does not.
+   */
+  under(eid: number, point: number): Uint16Array {
+    const list = this.at(eid, point);
+    if (!list) return new Uint16Array(0);
+    if (this.filler?.list === list) return this.filler.under;
+    // a bit per half: kinds 1 and 2 are quad halves, 3 both, 0 a triangle
+    const polygon = (id: number) => (id & 0xe7ff) | (id & 0x1800 ? 0x10000 : 0);
+    const parts = (id: number) => (id >> 11) & 3 || 1;
+    const drawn = new Map<number, number>(), near = new Set<number>();
+    for (const id of list) drawn.set(polygon(id), (drawn.get(polygon(id)) ?? 0) | parts(id));
+    for (let i = point - NEAR_POINTS; i <= point + NEAR_POINTS; i++)
+      for (const id of this.at(eid, i)!) near.add(polygon(id));
+    const under: number[] = [];
+    for (const p of near) {
+      const rest = (p & 0x10000 ? 3 : 1) & ~(drawn.get(p) ?? 0);
+      if (rest) under.push((p & 0xe7ff) | (p & 0x10000 ? rest << 11 : 0));
+    }
+    this.filler = { list, under: Uint16Array.from(under) };
+    return this.filler.under;
   }
 }

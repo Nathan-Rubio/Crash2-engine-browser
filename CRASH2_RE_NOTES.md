@@ -808,15 +808,15 @@ code 30 sends bit 2.
 
 **collide_substeps** (80029D0C): n = max(|dx|/0x6400, |dy|/0x25800, |dz|/0x6400) + 1 steps of
 d·((i << 8)/n) >> 8 each. (Before them the pre-pass of the river, boulder
-and bear-ride paths: "The channel" below.)
+and bee levels: "The channel" below.)
 **collide_move_step** (8002C0F0): floor (8002B164), walls (8002DE08), the nearest free cell (8002E280); target cell =
 trunc((cand − cur)·4 / 0x2000) + 16, back to a position as (r − 16)·0x800 + cur; flag 0x100 when the target was not the
 centre and came back unchanged; then the ceiling (8002BC38) and the zone check (8002BF58).
 
 **The channel** (2026-12-24; pre-pass 80029D5C-80029F9C, collide_channel_slide? 8002E884; `channel.ts`,
 `test/channel.ts`). Runs while g_updateMask has 0x4000000 and the zone flags 80062AD8 have 0x20000: the river levels
-19 Hang Eight, 20 Air Crash, 21 Plant Food, the boulder levels 17 18 1B, and with 0x40000 the bear rides 15 24 (there
-only for objects with +0x100 & 0x20000000). It is what keeps the jet board between the river's banks: there are no
+19 Hang Eight, 20 Air Crash, 21 Plant Food, the boulder levels 17 18 1B, and with 0x40000 the bee levels 15 24 (there
+only for objects with +0x100 & 0x20000000; the polar bear is ridden in 1D and 22, which have no channel). It is what keeps the jet board between the river's banks: there are no
 wall cells there, and without it Crash rides through them.
 - Table: entry vcm?X (type 15; ? = the level ID's character in the alphabet 8005B198; name built from 8005F208),
   item 0: origin x y z (+0, +4, +8), cell size (+0xC, 512 or 600 units), +0x10, +0x14, rows (+0x18), then a word per row
@@ -1487,7 +1487,7 @@ What the engine does (and does not do yet):
 - The game timer was wrongly 8005F180 in `runtime.ts` before 2026-12-15: that is g_paused. g_gameTimer is 80060944
   (+1 per frame in frame_end, 800164AC).
 
-### World draw lists (SLST; 2026-12-22, from the disassembly; `engine/src/slst.ts`, `engine/test/slst.ts`)
+### World draw lists (SLST; 2026-12-22, gaps 2026-12-24, from the disassembly; `engine/src/slst.ts`, `engine/test/slst.ts`)
 
 The game never draws a whole zone: each camera path has an SLST entry (property 0x103) with the polygons to draw from
 each of its points. camera_set_path (800203C0-80020530) steps the list point by point to progress >> 8, between two
@@ -1511,7 +1511,19 @@ polygons wholly off the screen (800424A8-800424E0).
   polygons are now tested against the depths of the rest, not each other's, and written to the depth buffer after.
   Against a picture of all the world's polygons in the list's order with no depth test, at 89 places of 19 20 21 1D 22:
   at most 0.35% of the pixels differ (before: up to 2.5%). The orbit and free cameras have no list and keep the old way.
-- **In the engine:** the lists only choose which polygons are drawn (`worldview.ts` keepListed, an index buffer rebuilt
+- **The lists leave gaps** (2026-12-24; `slst.ts` under, `worldview.ts` FAR_GAPS). They were made for the 512 x 240
+  picture: far ground that shows there as less than a pixel or two is not listed, often one half of a quad (kinds 1 and
+  2; world_render draws just that half, 80042190-8004238C). On our larger picture the same gaps are several lines high,
+  and as they change at every point of the path the background flickered through the snow ahead of the polar bear (1D,
+  22). With the PS1's size and rounding a typical point of 1D has a gap of some 20 pixels; at 1480 x 1000 it had 306
+  (19 with the fix).
+  Not in the game: the engine also draws the other halves of quads listed in part, and the polygons the lists of the 6
+  points before and after name (whole quads), first under everything listed, then by depth from screen depth 4000 on. Nearer ones stay
+  under, as the game leaves out what would stand in the camera's way. The moving water (zone flag 0x200) gets the other
+  halves in its list's order. With the camera held at 253 places of 1D and the list moved one point, the pixels that
+  change went from 1,311 to about 80 (median). Compared on and off in 31 levels; in play from the start of eight of them it
+  changes 0.4% of the picture at most.
+- **In the engine:** the lists choose which polygons are drawn (`worldview.ts` keepListed, an index buffer rebuilt
   when the point changes); the depth buffer still orders them. Before, the game camera drew the whole zone, and in the
   warp room (02), where the camera circles close to the walls, the wall behind it covered up to 93% of the picture. In
   0C 11 1E 1F the picture changes by 1% at most.

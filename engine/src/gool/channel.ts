@@ -1,4 +1,4 @@
-// The channel an object is held in on the river, boulder and bear-ride paths (zone render flag 0x20000, property 0x185;
+// The channel an object is held in on the river, boulder and bee-level paths (zone render flag 0x20000, property 0x185;
 // levels 15 17 18 19 1B 20 21 24): the pre-pass of object_world_collide's sub-steps (80029D5C-80029F9C) and the slide
 // FUN_8002E884. The level's entry vcm?X (type 15; ? is the level ID's character in the name alphabet 8005B198) has one
 // item: the origin x, y, z (+0, +4, +8), the cell size (+0xC, 600 units), +0x10, +0x14, the row count (+0x18), then one
@@ -116,7 +116,7 @@ function slide(rt: GoolRuntime, table: number, pos: number[], move: number[], op
 
 /**
  * The pre-pass at 80029D5C: runs while g_updateMask has 0x4000000 and the zone flags have 0x20000; under 0x40000 only
- * for objects with +0x100 & 0x20000000 (riding the bear). The margin to the sides is 0x40 units, 0x200
+ * for objects with +0x100 & 0x20000000 (levels 15 and 24). The margin to the sides is 0x40 units, 0x200
  * under flag 0x40000, 0x1C2 under flag 0x200 while the player's +0x100 has 0x20000000. Under flag 0x80000 what the
  * slide took off the move is spent along the move's own direction, and slid once more. Changes `move`'s x and z.
  */

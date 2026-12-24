@@ -1,4 +1,4 @@
-// The channel that holds objects on the river, boulder and bear-ride paths (src/gool/channel.ts):
+// The channel that holds objects on the river, boulder and bee-level paths (src/gool/channel.ts):
 //   node test/channel.ts <extracted folder> [level hex ids...]
 // For every level with a channel table (vcm?X), moves from random places in and around the channel go through the
 // port and through the game's own machine code (80029D5C-80029F9C with FUN_8002E884, run from the executable by the
