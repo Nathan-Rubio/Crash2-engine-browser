@@ -77,6 +77,12 @@ export class Player {
       this.camera.spawns = {
         add: (request, keys) => queue.add(request, keys),
         killAll: () => queue.killAll(),
+        leave: (zoneEid) => rt.leaveZone(this.zone(zoneEid)),
+        enter: (zoneEid) => {
+          const z = this.zone(zoneEid);
+          rt.enterZone(z);
+          rt.activateZones(z);
+        },
         run: (zoneEid, only) => {
           const z = this.zone(zoneEid);
           // camera_set_path sets g_currentZone before it runs the queue
@@ -281,7 +287,7 @@ export class Player {
    */
   get renderGlobals(): [number, number, number] {
     const r = this.rt.ram;
-    return [r.r32(0x8006cd90) >>> 0, r.r32(0x8006cd94) | 0, r.r32(0x8006cdc4) | 0];
+    return [r.r32(0x8006cd90 | 0) >>> 0, r.r32(0x8006cd94 | 0), r.r32(0x8006cdc4 | 0)];
   }
 
   /**

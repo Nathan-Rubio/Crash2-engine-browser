@@ -28,7 +28,7 @@ export class Ram {
   /** Copies bytes into main memory at `a`. */
   load(a: number, data: Uint8Array): void {
     const o = a & 0x7fffffff;
-    if (a >= 0 || o + data.length > SIZE) throw new Error(`load out of range at ${(a >>> 0).toString(16)}`);
+    if ((a | 0) >= 0 || o + data.length > SIZE) throw new Error(`load out of range at ${(a >>> 0).toString(16)}`);
     this.u8.set(data, o);
   }
 
@@ -42,6 +42,7 @@ export class Ram {
 
   /** Offset into the buffer, or -1 for null, unmapped or misaligned addresses (reads give 0, writes are dropped). */
   private at(a: number, size: number): number {
+    a |= 0; // an address written as 0x8006CD90 is a positive number in JavaScript
     if (a >= 0) {
       const s = a - SCRATCHPAD;
       return s >= 0 && s + size <= SCRATCH_SIZE && (s & (size - 1)) === 0 ? SIZE + s : -1;
@@ -53,7 +54,7 @@ export class Ram {
   /** The bytes at `a` (main memory only), for reading a structure in place; empty when out of range. */
   bytes(a: number, length: number): Uint8Array {
     const o = a & 0x7fffffff;
-    return a < 0 && o + length <= SIZE ? this.u8.subarray(o, o + length) : new Uint8Array(0);
+    return (a | 0) < 0 && o + length <= SIZE ? this.u8.subarray(o, o + length) : new Uint8Array(0);
   }
 
   r32(a: number): number {

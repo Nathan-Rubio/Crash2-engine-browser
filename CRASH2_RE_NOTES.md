@@ -71,7 +71,9 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderers (0x200000 while g[149] is set, 8004599C; DirnD, 80045C18); the pad's look states (800237F8); zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C).
+Next: the last zone renderer (DirnD, 80045C18); the pad's look states (800237F8).
+Zone activation ported and the eel's electric water shows (2026-12-24; sections "Zone activation" and "Zone render
+flags"): fruit left over from broken crates is gone after a death, and level 0F has its lightning.
 Collision codes 29-38 send their camera messages (2026-12-20; section "World collision", "Camera trigger cells").
 The warp room's portals work (2026-12-20; section "Warp room portals"): the rings show in the doorways and walking
 into a portal opens its level (02 → 0x1E checked). It needed the rest of camera_setup_matrices (the camera in the GOOL
@@ -190,7 +192,7 @@ Later, by the user's decision (2026-12-22): the four demos that drift wait until
 | 8002F6C8 | level_restore_checkpoint | puts a checkpoint record back (see "Deaths and checkpoints") |
 | 8002F34C / 8002F228 | checkpoint_save / attempt_reset | the checkpoint record save; the per-attempt state and fade in (not yet set in Ghidra) |
 | 80016B08 / 800241A8 | fade_draw / camera_reset | frame_end's fade rectangle; the camera reset (not yet set in Ghidra) |
-| 8001FFCC / 8002001C / 8001FF50 | zone_activate / zone_deactivate / zone_is_neighbour | camera_set_path's zone activation (+0x27C & 1; not ported) (not yet set in Ghidra) |
+| 8001FFCC / 8002001C / 8001FF50 | zone_activate / zone_deactivate / zone_is_neighbour | camera_set_path's zone activation (+0x27C & 1; see "Zone activation") (not yet set in Ghidra) |
 | 80014638 / 80014790 | pages_in_use_save / pages_release_unsaved | the checkpoint's page bitmap (not yet set in Ghidra) |
 | 8001AA80 | gool_object_transform | an object's model matrix and scale into its data block, by draw kind (table 8005B650) |
 | 8004400C / 80044178 / 8004427C / 80044334 | mat_build_zx / mat_build_yxy / mat_build_yxz / mat_build_zxy | the matrix builders (asm; see "Object models and drawing") |
@@ -1010,8 +1012,8 @@ then `cmd0 #0`), the bonus-round platforms (`cmd0 #1`, record 1; PartC) and Cras
    number) goes up to 15 at most; 8006CDB8 / 8006CDB4 from it (else both 0). 8006CC60 = 0.
 2. gool_broadcast_event(0, 0x1300). With a current zone: spawn_queue_kill_all then entity_spawn_queue_run(zone, −1)
    (every queued entity killed), 800608D0 = −1, FUN_8002001C on each resident neighbour (a zone with +0x27C & 1 loses
-   its loose objects, the player leaves it, the bits clear: the bit comes from FUN_8001FFCC in camera_set_path, not
-   ported, so it never acts here), FUN_80014790 (pages not in the bitmap released: entries are not paged here),
+   its loose objects, the player leaves it, the bits clear: see
+   "Zone activation"), FUN_80014790 (pages not in the bitmap released: entries are not paged here),
    FUN_800163B4 (the frame's object draw queue).
 3. g_currentZone = g_cameraPath = 0; SetGeomScreen(80060884); the camera reset FUN_800241A8 (mode 5, 80060918 =
    0x1001, message queue, gates, blend and message words, 8006CD98 = 0x100, camera_select_settings(1)).
@@ -1088,8 +1090,30 @@ lasting globals and box records come through unchanged. In the browser: the titl
 switch (before g[0] was set: Crash then fell and died in 1C until the lives ran out, which asked for 3B). Not
 checked: level 3B's screen (sprites and text, not drawn: black), a reload (−2).
 
-**Not ported:** zone activation in camera_set_path (FUN_8001FFCC / FUN_8002001C, zone header +0x27C), the page release,
+**Not ported:** the page release,
 the camera_set_path branch that spawns the player when no list did, game over (the routine at WillC 0 with 2).
+
+### Zone activation (2026-12-24)
+
+Zone header +0x27C bit 0 says the zone is active. What it is for: *loose* objects, those no entity spawned (+0xB8 = 0:
+the fruit and pieces of a broken crate, splashes), are cleared when their zone stops being active.
+- zone_activate (8001FFCC): if the bit is clear, sets it and resets the crate stacking (8006CDF0 = 8006CDF8 = 0,
+  8006CDF4 = 0x19000).
+- zone_deactivate (8002001C): if the bit is set, FUN_80019E28 / 80019D30 go over the zone's loose objects (left out:
+  +0xAC & 0x1000000, +0x100 & 0x40000): event 0x1A00, then killed if still in that zone, or always while 800608D0 is
+  −1. A player in the zone moves to 800608D0; bits 0-1 clear. FruiC answers 0x1A00 near Crash by moving itself to the
+  zone in 800608D0, so fruit beside him follows him into the next zone.
+- camera_set_path (800200A8), zone changing: first, unless its flags have 0x10, 800608D0 = the new zone and
+  zone_deactivate on the old zone's neighbours (neighbour flag +0x1B4 & 0x10, resident) that are not the new zone's
+  (8001FF50); then, with g_currentZone set, zone_activate on the new zone's flagged neighbours, before the last
+  queue run. The zone entries' page handlers do the same for the others: 8001FDDC / 8001FEEC on load while a
+  neighbour, 8001FF30 on unload.
+- level_restore_checkpoint: 800608D0 = −1 and zone_deactivate on every neighbour, so a death clears all of them.
+
+Engine: `GoolRuntime.leaveZone` / `activateZones` / `deactivateZone`, called by `GameCamera.setPath`. Entries are never
+paged out here, so a zone counts as loaded while it is a neighbour and the 0x10 flag makes no difference (otherwise the
+splashes of a zone without it, 01_pZ in level 19, would never go). `test/leftovers.ts` breaks crates and kills Crash on
+every level (`--off` shows the fruit staying). Not compared with the real game.
 
 ### The level ID, g[0] (2026-12-19)
 
@@ -1514,13 +1538,21 @@ handlers of an earlier one):
 | 0x8000 | ac0 = g[136] << 4, ac4 = g[137] | 80044980 / default / default / 800449B0 / 80044A04 | 02 | yes |
 | 0x8 | prop 0x1B8: a48 = p0, a4c = p1; ac0 = g[136] | 8004299C / 80042AB8 / 80042B7C / 80042B44 / 80042C2C | 02 0A 0D 1E 23 | yes |
 | 0x20 | prop 0x1DE: ab4 = p0, ab8 = p1, abc = p2; AE4 = 8, AE0 = 0xC | 8004399C / default / default / 800439D4 / 80043A84 | 07 16 | yes (not AE0/AE4) |
-| 0x200000 | g[149] (8006CDC4) == 0: as 0x20; else a54 = g[149] | 8004599C / default / default / 800459A8 / 80045AB4 | 0F | the 0x20 case |
+| 0x200000 | g[149] (8006CDC4) == 0: as 0x20; else a54 = g[149] | 8004599C / default / default / 800459A8 / 80045AB4 | 0F | yes (2026-12-24) |
 | 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | yes (2026-12-20) |
 | g_updateMask 0x1000000 | "DirnD" | 80045C18 / 80045D88 / 80045F40 / default emits | | no |
 
 (0x20000, in 15 17 18 19 1B 20 21 24, is the channel of the collision code, not a renderer.) g[136] / g[137] /
 g[149] are the GOOL globals 8006CB70 + 4·i; g[136] is set by the sewer script SeweC (0 or 0x8080). Without flags the
 default renderer does RTPT and uses the vertex colours as they are: no fog in most levels.
+
+The eel (SeweC subtype 8, state 10; levels 0A, 0D, 23) pulses g[136] = 0x8080 while it shocks: the water's marked
+vertices take that colour, so the water turns yellow. Until 2026-12-24 `Player.renderGlobals` read 0 for all three
+globals: `Ram` took an address written as a positive number (0x8006CD90 without `| 0`) for unmapped memory. `Ram` now
+accepts both forms; operand immediates through `ref36` (8005F294) had the same slip.
+
+**Lightning (0x200000 while g[149] is set; 800459A8 / 80045AB4).** LighC runs g[149] through a table of flash strengths.
+Every vertex does DPCS with IR0 = g[149] toward grey 4080 (white) when its y bit 2 is set, else 512 (dark).
 
 World vertices: y bits 2-3 of the xy word (word bits 18-19) are the marks these renderers read; the default renderer
 ignores them. `worldmesh.ts` keeps them in the colour's fourth byte (bit 0 = word bit 18, bit 1 = word bit 19).

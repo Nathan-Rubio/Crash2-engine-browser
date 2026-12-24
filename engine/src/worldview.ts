@@ -52,7 +52,7 @@ uniform ivec2 uWaterArgs;   // property 0x1B8: timer shift, size shift
 uniform int uWaterSin[17];  // the game's sine at 0, 64, ..., 1024
 uniform uint uWaterColor;   // g[136] (8006CD90) & 0xFFFFFF, r in the low byte; 0 = none
 uniform ivec3 uFarColor;    // RFC, GFC, BFC as colour bytes
-uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000: the amount (IR0) in x
+uniform ivec3 uCue;         // 0x20: depth shift, start depth; 0x8000, 0x200000: the amount (IR0) in x
 // 0x800004 (80044A70, per polygon 80044E48 / 80044EC0, per vertex 80044BB4): the two light points 80062A58 /
 // 80062A60 (y << 16 | x, camera-relative, world units) and their z, and the camera (g_cameraPos >> 8; 0 for skies)
 uniform ivec4 uDarkLights;
@@ -117,13 +117,14 @@ vec2 waterWave(vec3 p) {
 
 // The GTE's DPCS with sf = 1 (cop2 0x780010): each colour byte moves toward the far colour by IR0 / 4096 (IR0 is the
 // 16-bit register: values past 4096 overshoot and are held to 0-255)
-vec3 depthCue(vec3 rgb, int ir0) {
+vec3 depthCueTo(vec3 rgb, ivec3 far, int ir0) {
   ir0 = (ir0 << 16) >> 16;
   ivec3 c = ivec3(rgb * 255.0 + 0.5);
-  ivec3 ir = clamp((uFarColor << 4) - (c << 4), -0x8000, 0x7fff);
+  ivec3 ir = clamp(far - (c << 4), -0x8000, 0x7fff);
   ivec3 mac = (ir * ir0 + (c << 16)) >> 12;
   return vec3(clamp(mac >> 4, 0, 255)) / 255.0;
 }
+vec3 depthCue(vec3 rgb, int ir0) { return depthCueTo(rgb, uFarColor << 4, ir0); }
 
 // 0x800004: the distance to a light point as 80044BB4 takes it, |dz| + |dy| + |dx|, y and x from the packed words'
 // difference (y << 16 | x, so y takes x's borrow)
@@ -179,6 +180,9 @@ void main() {
     int d = clamp(int(gl_Position.w), 0, 0xffff) - uCue.y;
     if (d >= 0) vColor = depthCue(vColor, d << uCue.x);
   }
+  // 0x200000 while g[149] is set (800459A8 / 80045AB4), a flash of lightning: every vertex goes by g[149] toward white
+  // (far colour 4080 with y bit 2) or dark grey (512 without)
+  if (!uModel && uRenderer == 0x200000) vColor = depthCueTo(vColor, ivec3((marks & 1u) != 0u ? 4080 : 512), uCue.x);
   if (!uModel && uRenderer == 0x8000 && (marks & 2u) != 0u) vColor = depthCue(vColor, uCue.x);
   vBlack = 0.0;
   if (!uModel && uRenderer == 0x40 && ((marks >> 2) & 2u) != 0u) {
@@ -1450,10 +1454,10 @@ export class WorldView {
     const [g136, g137, g149] = this.player?.renderGlobals ?? [0, 0, 0];
     const r = this.camera?.renderSettings(g149);
     let renderer = r?.renderer ?? 0;
-    // 0x200000: the depth cue of 0x20 while g[149] is 0, else a renderer not ported yet (8004599C)
-    if (renderer === 0x200000) renderer = g149 === 0 ? 0x20 : 0;
+    // 0x200000: the depth cue of 0x20 while g[149] is 0, else the lightning (8004599C)
+    if (renderer === 0x200000 && g149 === 0) renderer = 0x20;
     // not ported yet: DirnD (80045C18)
-    if (![8, 0x20, 0x8000, 0x800004, 0x200, 0x100, 0x40].includes(renderer) || !this.effects) renderer = 0;
+    if (![8, 0x20, 0x8000, 0x800004, 0x200, 0x100, 0x40, 0x200000].includes(renderer) || !this.effects) renderer = 0;
     gl.uniform1i(u.uRenderer, renderer);
     if (!r) return renderer;
     // 0x200: the wave bytes main_loop made this frame (8002FB84); the near fade's reach, 928 for 0x200, 728 for 0x40
@@ -1483,6 +1487,7 @@ export class WorldView {
     const ram = this.player?.runtime.ram;
     if (ram) gl.uniform4i(u.uDarkLights, ...([0, 4, 8, 12].map((o) => ram.r32((0x80062a58 + o) | 0)) as [number, number, number, number]));
     if (renderer === 0x8000 || renderer === 0x100) gl.uniform3i(u.uCue, g137, 0, 0);
+    else if (renderer === 0x200000) gl.uniform3i(u.uCue, g149, 0, 0);
     else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
     return renderer;
   }

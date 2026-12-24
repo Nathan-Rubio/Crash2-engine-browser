@@ -188,6 +188,10 @@ export interface SpawnSink {
   killAll(): void;
   /** entity_spawn_queue_run (8001A23C) with the zone's entry; `only` -1 or one request. */
   run(zoneEid: number, only: number): void;
+  /** Before the zone changes: the old zone's neighbours that are not the new one's are deactivated. */
+  leave(zoneEid: number): void;
+  /** The new zone is g_currentZone: its neighbours are activated. */
+  enter(zoneEid: number): void;
 }
 
 export class GameCamera {
@@ -409,6 +413,8 @@ export class GameCamera {
       mode = modeOf(path);
     }
     const oldMode = this.mode;
+    // unless the flags have 0x10, the old zone's neighbours that the new one does not have lose their loose objects
+    if (zone !== this.zone && !(flags & 0x10)) this.spawns?.leave(zone.eid);
     const prog = progress < 0 ? 0 : Math.min(progress, last);
     if (prog !== this.progress) changed |= 4;
     for (let a = 0; a < 3; a++) this.prevRot[a] = this.rotation[a];
@@ -425,6 +431,7 @@ export class GameCamera {
       // changed & 1: FUN_80020998, the zone's visuals (the far colour is read in camera_setup_matrices), and unless
       // the flags have 4 the music may start (FUN_80034238)
       if (changed & 1 && !(flags & 4)) this.player?.musicStart?.();
+      if (changed & 1) this.spawns?.enter(zone.eid);
       if (mode !== oldMode) {
         // FUN_800221DC: a mode change blends the rotation over 0x155 ticks (FUN_80023154)
         this.autoDir = 0;

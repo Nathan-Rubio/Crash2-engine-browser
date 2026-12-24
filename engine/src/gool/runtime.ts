@@ -1806,7 +1806,7 @@ export class GoolRuntime {
       if (!(o & 0x200) || !(o & 0x100)) {
         const t = ram.r32(G.refToggle2) === 0 ? 1 : 0;
         ram.w32(G.refToggle2, t);
-        const a = ram.r32(0x8005f294) + 4 * t;
+        const a = ram.r32(0x8005f294 | 0) + 4 * t;
         ram.w32(a, !(o & 0x200) ? (o << 23) >> 15 : (o << 24) >> 20);
         return a;
       }
@@ -2992,8 +2992,8 @@ export class GoolRuntime {
 
   /**
    * level_restore_checkpoint (8002F6C8)(record). The checkpoint's death count goes up (to 15 at most); event 0x1300 to
-   * every object; everything queued is killed, the resident neighbours' loose objects too (FUN_8002001C, for zones
-   * with +0x27C & 1); the pages not in use at the save would be released (FUN_80014790: entries are not paged here);
+   * every object; everything queued is killed, the active neighbours' loose objects too (deactivateZone, with
+   * 800608D0 = -1, so nothing moves to another zone instead); the pages not in use at the save would be released (FUN_80014790: entries are not paged here);
    * the camera is reset; the entity flags come back from the record (8006CC84 > 0 marks that entity done), none spawned,
    * the level's saved records marked (entity_flags_mark_level 8001F858); camera_set_path to the saved place (flags
    * 0x1B, 0x1A for record 1), which spawns what is there; the player goes to the saved place, still, in the saved zone;
@@ -3021,16 +3021,7 @@ export class GoolRuntime {
       const h = ram.r32(zone + 0x10);
       for (let i = 0; i < ram.r32(h + 0x190); i++) {
         if (!this.resident(h + 0x194 + 4 * i, false)) continue;
-        const z = this.resolve(h + 0x194 + 4 * i);
-        // FUN_8002001C: a zone that was made active (+0x27C & 1, FUN_8001FFCC in camera_set_path, not ported, so never
-        // set here) loses its loose objects and the player leaves it
-        const zh = ram.r32(z + 0x10);
-        if (ram.r32(zh + 0x27c) & 1) {
-          this.killLoose(z);
-          const player = ram.r32(G.player);
-          if (player && ram.r32(player + 0x18) === z) ram.w32(player + 0x18, ram.r32(0x800608d0 | 0));
-          ram.w32(zh + 0x27c, ram.r32(zh + 0x27c) & ~3);
-        }
+        this.deactivateZone(this.resolve(h + 0x194 + 4 * i));
       }
       this.drawn = []; // FUN_800163B4: the frame's object draw queue
     }
@@ -3080,6 +3071,67 @@ export class GoolRuntime {
     const { ram } = this;
     ram.w32(G.currentZone, zone);
     if (zone) ram.w32(0x8006cbe8 | 0, ram.r32(ram.r32(zone + 0x10) + 0x29c));
+  }
+
+  /** The zones made active (+0x27C & 1), in that order. */
+  private readonly activeZones = new Set<number>();
+
+  /**
+   * camera_set_path when the zone changes (80020134-800201D0), before anything else: 800608D0 = the new zone, and the
+   * old zone's active neighbours that are not neighbours of the new one (8001FF50) are deactivated.
+   *
+   * The game does that here only for neighbours with flag 0x10 (+0x1B4); the others are deactivated when their page
+   * leaves memory (the zone entries' unload handler 8001FF30), and activated when it comes in while they are
+   * neighbours (8001FEEC). Entries always stay in memory here, so a zone counts as loaded while it is a neighbour, and
+   * the flag makes no difference.
+   */
+  leaveZone(to: number): void {
+    const { ram } = this;
+    const from = ram.r32(G.currentZone);
+    if (!from || !to || from === to) return;
+    ram.w32(0x800608d0 | 0, to);
+    const near = new Set(this.neighbours(to));
+    for (const z of [...this.activeZones]) if (!near.has(z)) this.deactivateZone(z);
+  }
+
+  /** The same, once g_currentZone is set (80020628-800206B0): zone_activate (8001FFCC) on the new zone's neighbours. */
+  activateZones(zone: number): void {
+    const { ram } = this;
+    if (!zone) return;
+    for (const z of this.neighbours(zone)) {
+      const at = ram.r32(z + 0x10) + 0x27c;
+      if (ram.r32(at) & 1) continue;
+      ram.w32(BOX.lastObject, 0);
+      ram.w32(BOX.lastEntity, 0);
+      ram.w32(BOX.missing, 0x19000);
+      ram.w32(at, ram.r32(at) | 1);
+      this.activeZones.add(z);
+    }
+  }
+
+  /** A zone's neighbours (header +0x190, +0x194), itself among them. */
+  private neighbours(zone: number): number[] {
+    const { ram } = this;
+    const h = ram.r32(zone + 0x10);
+    const out: number[] = [];
+    for (let i = 0; i < ram.r32(h + 0x190); i++) if (this.resident(h + 0x194 + 4 * i, false)) out.push(this.resolve(h + 0x194 + 4 * i));
+    return out;
+  }
+
+  /**
+   * zone_deactivate (8002001C): an active zone (+0x27C & 1) loses its loose objects (FUN_80019E28: fruit, broken
+   * pieces, whatever no entity spawned; near Crash, fruit moves to the zone in 800608D0 instead), a player in it moves
+   * to 800608D0, and the bits clear.
+   */
+  private deactivateZone(z: number): void {
+    const { ram } = this;
+    const at = ram.r32(z + 0x10) + 0x27c;
+    if (!(ram.r32(at) & 1)) return;
+    this.activeZones.delete(z);
+    this.killLoose(z);
+    const player = ram.r32(G.player);
+    if (player && ram.r32(player + 0x18) === z) ram.w32(player + 0x18, ram.r32(0x800608d0 | 0));
+    ram.w32(at, ram.r32(at) & ~3);
   }
 
   /** entity_flags_mark_level (8001F858): flag 8 on the entities of `level` in g_entityRecords. */
