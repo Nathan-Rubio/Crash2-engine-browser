@@ -30,6 +30,8 @@ export interface WorldMesh {
   pieces?: Int32Array;
   /** Worlds: how many of the polygons are triangles (they come first). */
   triangles?: number;
+  /** Worlds: 1 for each polygon with a vertex the 0x200 renderer's waves move (y bit 2). */
+  waved?: Uint8Array;
   /** Object meshes: each of the game's polygons, in the order its emitters add them (see PrimitiveList). */
   primitives?: PrimitiveList;
 }
@@ -133,5 +135,7 @@ export function buildWorldMesh(worlds: Scenery[], layers: Map<number, number>): 
   const table = new Uint32Array(Math.max(1, Math.ceil(words.length / 1024)) * 1024);
   table.set(words);
   const triangles = worlds[0]?.polys.filter((p) => p.verts.length === 3).length ?? 0;
-  return { data, groups, table, polygons, skipped, missingPages, pieces, triangles };
+  const first = worlds[0];
+  const waved = Uint8Array.from(first?.polys ?? [], (p) => Number(p.verts.some((k) => first.vertexFlags[k] & 1)));
+  return { data, groups, table, polygons, skipped, missingPages, pieces, triangles, waved };
 }

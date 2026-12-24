@@ -22,6 +22,8 @@ export class R3000 {
   hi = 0;
   lo = 0;
   steps = 0;
+  /** Allow absolute jumps (j, jal): off for GOOL blocks, on when a test runs a function of the executable itself. */
+  absoluteJumps = false;
 
   /** Runs from `pc` until the code jumps to `ra` (RETURN_ADDRESS). */
   run(ram: Ram, pc: number): void {
@@ -86,6 +88,11 @@ export class R3000 {
           if (rt === 0) branch(a < 0);
           else if (rt === 1) branch(a >= 0);
           else throw new NativeFault(`unsupported instruction ${hex(w)} at ${hex(pc)}`);
+          break;
+        case 2: case 3:
+          if (!this.absoluteJumps) throw new NativeFault(`unsupported instruction ${hex(w)} at ${hex(pc)}`);
+          target = (next & 0xf0000000) | ((w & 0x3ffffff) << 2);
+          if (op === 3) { write = R.ra; value = next + 4; }
           break;
         case 4: branch(a === b); break;
         case 5: branch(a !== b); break;

@@ -418,8 +418,12 @@ interface Gpu {
   primitives?: PrimitiveList;
   pieces?: Int32Array;
   triangles?: number;
-  /** A world's triangles in the game's current draw list: the vertex indices, by group; and that list. */
-  listed?: { buffer: WebGLBuffer; groups: WorldMesh["groups"]; list: Uint16Array; world: number };
+  waved?: Uint8Array;
+  /**
+   * A world's triangles in the game's current draw list: the vertex indices, by group; and that list. `waves`: without
+   * the polygons drawWaves draws.
+   */
+  listed?: { buffer: WebGLBuffer; groups: WorldMesh["groups"]; list: Uint16Array; world: number; waves: boolean };
 }
 
 /** The depth whose polygons go in ordering-table slot `slot` (1904 − (SZ1 + SZ2 + SZ3) / 32), within the view's planes. */
@@ -624,7 +628,7 @@ export class WorldView {
     gl.bindVertexArray(null);
     const table = this.texture(gl.TEXTURE_2D);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
-    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives, pieces: mesh.pieces, triangles: mesh.triangles };
+    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives, pieces: mesh.pieces, triangles: mesh.triangles, waved: mesh.waved };
   }
 
   private addControls(): void {
@@ -842,10 +846,10 @@ export class WorldView {
    * Keeps a world to the polygons of the game's draw list (slst.ts), as world_render does; the depth buffer still
    * orders them. `world`: its place in the zone's world records.
    */
-  private keepListed(mesh: Gpu, list: Uint16Array, world: number): void {
-    if (!mesh.pieces || (mesh.listed?.list === list && mesh.listed.world === world)) return;
+  private keepListed(mesh: Gpu, list: Uint16Array, world: number, waves: boolean): void {
+    if (!mesh.pieces || (mesh.listed?.list === list && mesh.listed.world === world && mesh.listed.waves === waves)) return;
     const gl = this.gl;
-    const firsts = listedTriangles(list, world, mesh.pieces, mesh.triangles ?? 0);
+    const firsts = listedTriangles(list, world, mesh.pieces, mesh.triangles ?? 0, waves ? mesh.waved : undefined);
     const buffer = mesh.listed?.buffer ?? gl.createBuffer()!;
     gl.bindVertexArray(mesh.vao);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
@@ -856,7 +860,83 @@ export class WorldView {
       while (at < firsts.length && firsts[at] < first + count) at++;
       return [3 * start, 3 * (at - start)];
     });
-    mesh.listed = { buffer, groups, list, world };
+    mesh.listed = { buffer, groups, list, world, waves };
+  }
+
+  private waveOrder: {
+    list: Uint16Array; worlds: ((Gpu & { sky: boolean }) | undefined)[]; buffer: WebGLBuffer;
+    runs: { mesh: Gpu; subtracts: boolean; from: number; count: number }[];
+  } | null = null;
+
+  /**
+   * The polygons the 0x200 renderer's waves move (the river levels' water), in the order of the game's draw list. Their
+   * sheets lie close over each other (the foam at a waterfall's foot is 32 units above the water) and the waves lift
+   * each vertex by up to 127, so a depth buffer lets the lower ones cut through in patches that change every frame. The
+   * game puts whole polygons over each other: world_render takes the list from its end, and never links a polygon into
+   * a nearer slot than those before it (80042948-80042980), so the list's order is the drawing order. Here they are
+   * tested against the rest of the picture's depths, not against each other's, which go into the depth buffer after.
+   */
+  private drawWaves(worlds: ((Gpu & { sky: boolean }) | undefined)[], list: Uint16Array, matrix: Float32Array): void {
+    const gl = this.gl;
+    const u = this.uniforms;
+    let order = this.waveOrder;
+    if (!order || order.list !== list || order.worlds.some((w, i) => w !== worlds[i])) {
+      const indices: number[] = [];
+      const runs: NonNullable<typeof this.waveOrder>["runs"] = [];
+      const added = new Set<string>();
+      for (const id of list) {
+        const mesh = worlds[id >> 13];
+        if (!mesh?.pieces || !mesh.waved || mesh.sky) continue;
+        const kind = (id >> 11) & 3;
+        const poly = (id & 0x7ff) + (kind ? mesh.triangles ?? 0 : 0);
+        if (!mesh.waved[poly]) continue;
+        for (const half of kind === 3 ? [0, 1] : kind === 2 ? [1] : [0]) {
+          const first = mesh.pieces[2 * poly + half];
+          const key = `${id >> 13}:${first}`;
+          if (first < 0 || added.has(key)) continue;
+          added.add(key);
+          const subtracts = [2, 4].some((g) => first >= mesh.groups[g][0] && first < mesh.groups[g][0] + mesh.groups[g][1]);
+          let run = runs[runs.length - 1];
+          if (!run || run.mesh !== mesh || run.subtracts !== subtracts) runs.push((run = { mesh, subtracts, from: indices.length, count: 0 }));
+          indices.push(first, first + 1, first + 2);
+          run.count += 3;
+        }
+      }
+      order = { list, worlds: [...worlds], buffer: this.waveOrder?.buffer ?? gl.createBuffer()!, runs };
+      this.waveOrder = order;
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order.buffer);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(indices), gl.DYNAMIC_DRAW);
+    }
+    if (!order.runs.length) return;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.uniformMatrix4fv(u.uMatrix, false, matrix);
+    const drawRun = (run: { mesh: Gpu; from: number; count: number }, mode: number) => {
+      gl.bindVertexArray(run.mesh.vao);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order.buffer);
+      gl.bindTexture(gl.TEXTURE_2D, run.mesh.table);
+      gl.uniform1i(u.uMode, mode);
+      gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_INT, 4 * run.from);
+      // the world's own index buffer (keepListed) belongs to its vertex array
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, run.mesh.listed?.buffer ?? null);
+    };
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    for (const run of order.runs) {
+      gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
+      drawRun(run, 3);
+      if (!run.subtracts) continue;
+      gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      drawRun(run, 2);
+      gl.blendEquation(gl.FUNC_ADD);
+    }
+    gl.disable(gl.BLEND);
+    // their solid texels' depths, for what is drawn after
+    gl.depthMask(true);
+    gl.colorMask(false, false, false, false);
+    for (const run of order.runs) drawRun(run, -1);
+    gl.colorMask(true, true, true, true);
   }
 
   /**
@@ -1270,12 +1350,12 @@ export class WorldView {
     // behind it or too near it are not listed, and would stand in its way
     const place = zone ? this.camera!.drawList() : null;
     const list = place && this.lists?.at(place.eid, place.point);
+    const listed = !!list;
+    const waves = this.setRenderer() === 0x200 && listed;
     if (list) zone!.worlds.forEach((eid, i) => {
       const w = this.worlds.get(eid);
-      if (w) this.keepListed(w, list, i);
+      if (w) this.keepListed(w, list, i, waves && !w.sky);
     });
-    const listed = !!list;
-    this.setRenderer();
     const skies = shown.filter((w) => w.sky);
     // skies have no zone offset: the 0x800004 renderer measures their vertices as they are (zone_worlds_resolve)
     gl.uniform3i(u.uDarkCam, 0, 0, 0);
@@ -1303,6 +1383,7 @@ export class WorldView {
     for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "solid");
     let crash = false;
     if (!ordered) crash = this.drawObjects(matrix, draws, "solid");
+    if (waves) this.drawWaves(zone!.worlds.map((eid) => this.worlds.get(eid)), list!, matrix);
     for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "blended");
     if (ordered) this.drawOrdered(matrix, draws, fields);
     else {
@@ -1363,7 +1444,7 @@ export class WorldView {
   }
 
   /** The zone's world renderer and its settings for this frame (FUN_80020A24); the default one without a camera. */
-  private setRenderer(): void {
+  private setRenderer(): number {
     const gl = this.gl;
     const u = this.uniforms;
     const [g136, g137, g149] = this.player?.renderGlobals ?? [0, 0, 0];
@@ -1374,7 +1455,7 @@ export class WorldView {
     // not ported yet: DirnD (80045C18)
     if (![8, 0x20, 0x8000, 0x800004, 0x200, 0x100, 0x40].includes(renderer) || !this.effects) renderer = 0;
     gl.uniform1i(u.uRenderer, renderer);
-    if (!r) return;
+    if (!r) return renderer;
     // 0x200: the wave bytes main_loop made this frame (8002FB84); the near fade's reach, 928 for 0x200, 728 for 0x40
     gl.uniform1iv(u.uWave, Array.from(this.player?.runtime.waveTable ?? new Uint8Array(16)));
     gl.uniform1i(u.uNear, renderer === 0x40 ? 728 : 928);
@@ -1403,6 +1484,7 @@ export class WorldView {
     if (ram) gl.uniform4i(u.uDarkLights, ...([0, 4, 8, 12].map((o) => ram.r32((0x80062a58 + o) | 0)) as [number, number, number, number]));
     if (renderer === 0x8000 || renderer === 0x100) gl.uniform3i(u.uCue, g137, 0, 0);
     else gl.uniform3i(u.uCue, r.cue[1], r.cue[2], 0);
+    return renderer;
   }
   private waveSines: number[] | null = null;
 

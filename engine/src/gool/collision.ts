@@ -6,8 +6,9 @@
 // The solid objects (the list solids.ts keeps, filled by FUN_8002C324) take part in the floor (8002A554), the walls
 // (8002D6E4) and the ceiling (8002B57C), and make the contacts (FUN_8001A710) the scripts read in +0x58.
 // Turned (kind 1) solids: their faces' heights in solids.ts, their cuts in the wall map here (8002CC50).
-// Not ported yet (counted): the path-grid slide (FUN_8002E884) for camera paths whose property 0x185 has 0x20000.
+// On the river, boulder and bear-ride paths the move is first held inside the level's channel (channel.ts, 8002E884).
 import type { GoolRuntime } from "./runtime.ts";
+import { holdInChannel } from "./channel.ts";
 import { boxesOverlap, sliceBox } from "./solids.ts";
 
 const NONE = -999999999; // the game's "nothing found" (0xC4653601)
@@ -1182,8 +1183,7 @@ export class WorldCollision {
     const d = [...move];
     if (ram.r32(C.stuck) && [0, 1, 2].every((a) => Math.abs(ram.r32(C.stuckMove + 4 * a) - move[a]) < 10)) d[0] = d[2] = 0;
     // FUN_80029D0C
-    const pathFlags = ram.r32(C.pathFlags);
-    if (ram.r32(0x8006cb94 | 0) & 0x4000000 && pathFlags & 0x20000) rt.count("collision: path grid slide (FUN_8002E884)");
+    holdInChannel(rt, obj, pos, d);
     const n = Math.max(idiv(Math.abs(d[0]), 0x6400), idiv(Math.abs(d[1]), 0x25800), idiv(Math.abs(d[2]), 0x6400)) + 1;
     let cur = pos;
     const done = [0, 0, 0];

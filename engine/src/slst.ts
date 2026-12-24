@@ -87,12 +87,15 @@ export function applyChanges(old: Uint16Array, item: Uint8Array, problems?: stri
  * The first vertices of the triangles a list names in one world's mesh (worldmesh.ts `pieces`), in the mesh's order.
  * `world`: its place in the zone's world records.
  */
-export function listedTriangles(list: Uint16Array, world: number, pieces: Int32Array, triangles: number): number[] {
+export function listedTriangles(
+  list: Uint16Array, world: number, pieces: Int32Array, triangles: number, without?: Uint8Array,
+): number[] {
   const firsts = new Set<number>();
   for (const id of list) {
     if (id >> 13 !== world) continue;
     const kind = (id >> 11) & 3;
     const poly = (id & 0x7ff) + (kind ? triangles : 0);
+    if (without?.[poly]) continue;
     if (kind !== 2) firsts.add(pieces[2 * poly] ?? -1);
     if (kind & 2) firsts.add(pieces[2 * poly + 1] ?? -1);
   }

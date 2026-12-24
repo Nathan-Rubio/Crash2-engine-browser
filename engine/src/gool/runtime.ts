@@ -138,7 +138,7 @@ const C_STACK_TOP = 0x801ff000 | 0;
 const HEAP_START = 0x200000; // ram.ts allocations start at 0x80200000, above the 2 MB the game uses
 
 /** isqrt 80041A78: the integer square root of an unsigned 32-bit number, two bits a step. */
-function isqrt(n: number): number {
+export function isqrt(n: number): number {
   let root = 0, rem = 0;
   for (let i = 0; i < 16; i++) {
     rem = (rem | (n >>> 30)) | 0;

@@ -805,11 +805,32 @@ and looks down the pit; crossing 1E's code-37 sheet (z ≈ 34700, zone 30_uZ) se
 code 30 sends bit 2.
 
 **collide_substeps** (80029D0C): n = max(|dx|/0x6400, |dy|/0x25800, |dz|/0x6400) + 1 steps of
-d·((i << 8)/n) >> 8 each. (A pre-pass, collide_path_grid_slide? 8002E884, runs when g_updateMask & 0x4000000 and the
-camera path flags 80062AD8 have 0x20000: **not ported, counted**.)
+d·((i << 8)/n) >> 8 each. (Before them the pre-pass of the river, boulder
+and bear-ride paths: "The channel" below.)
 **collide_move_step** (8002C0F0): floor (8002B164), walls (8002DE08), the nearest free cell (8002E280); target cell =
 trunc((cand − cur)·4 / 0x2000) + 16, back to a position as (r − 16)·0x800 + cur; flag 0x100 when the target was not the
 centre and came back unchanged; then the ceiling (8002BC38) and the zone check (8002BF58).
+
+**The channel** (2026-12-24; pre-pass 80029D5C-80029F9C, collide_channel_slide? 8002E884; `channel.ts`,
+`test/channel.ts`). Runs while g_updateMask has 0x4000000 and the zone flags 80062AD8 have 0x20000: the river levels
+19 Hang Eight, 20 Air Crash, 21 Plant Food, the boulder levels 17 18 1B, and with 0x40000 the bear rides 15 24 (there
+only for objects with +0x100 & 0x20000000). It is what keeps the jet board between the river's banks: there are no
+wall cells there, and without it Crash rides through them.
+- Table: entry vcm?X (type 15; ? = the level ID's character in the alphabet 8005B198; name built from 8005F208),
+  item 0: origin x y z (+0, +4, +8), cell size (+0xC, 512 or 600 units), +0x10, +0x14, rows (+0x18), then a word per row
+  of cells along z (+0x1C). Low half = the side toward +x, high half = the side toward −x: cell number (bits 0-12) and
+  the edge's direction through the row (bits 14-15: 0 x grows with z, 0x4000 x falls with z, 0x8000 straight); bit 13 =
+  the row is outside the channel.
+- 8002E884(position, move, flags & 0x40000, margin): if the move ends past a side, or nearer to it than the margin, its
+  x and z are changed to end at the nearest allowed point of the three rows around it. Beside a row outside the
+  channel: an end wall with flag 0x40000, without it the slide does nothing.
+- Margin: 0x40 units; 0x200 with flag 0x40000; 0x1C2 with flag 0x200 while the player has +0x100 & 0x20000000 (on the
+  board). (The 0x40 is set in the delay slot of 80029DD8, so it is the value *without* 0x40000.)
+- With flag 0x80000 what was taken off the move is spent along the move's own direction and held once more.
+- The test runs the game's own machine code for all this (the R3000 core with absolute jumps on) against the port:
+  160,000 moves over the eight levels, no difference.
+- Riding straight into a bank that slants the other way stops the board; the game's code does the same.
+- The board: RivOC subtype 2 (state 10) is the one Crash picks up, subtype 3 (state 12) where the ride ends.
 
 **Context record 80067FE4:** +0 leaf cache (0x200 × 8 bytes), +0x1000 cached, +0x1004 count, +0x1008 cache box,
 +0x1020 query box, +0x1038 floor, +0x103C ceiling, +0x1040 solid floor average, +0x1044 ground average, +0x1048 object
@@ -1416,7 +1437,10 @@ each padded to 4 bytes.
 - **world_render (80041E5C)**(g_worldDrawList, frame, &80062A18, g_gameTimer): draw-list ids are u16, bits 13-15
   world, bits 11-12 kind, bits 0-10 polygon. Render mode struct: +0x10 setup, +0x14 triangle, +0x18 quad, +0x1C
   triangle emit, +0x20 quad emit (defaults from world_render_set_default_handlers 80011E24; other modes from
-  80020A24 by zone flags). Ordering-table slot = 1904 − (sum of depths >> 5).
+  80020A24 by zone flags). Ordering-table slot = 1904 − (sum of depths >> 5), but **never nearer than a polygon later in
+  the list** (corrected 2026-12-24): the list is walked from its end, scratch t4 keeps the lowest slot so far, and a
+  polygon with a higher one is linked in front of the chain at t4 (80042948-80042980). So the world's polygons are
+  always drawn in the list's order; the slots only place them among the objects.
 
 **The world draw gate (2026-12-18).** main_loop draws no world while `g_updateMask` (8006CB94) lacks bit 0 (80011B70:
 then only `ot_clear` 8003BC5C). Scripts clear it through g[4] (`g_updateMaskNext`, copied by frame_end): the title
@@ -1457,6 +1481,12 @@ polygons wholly off the screen (800424A8-800424E0).
 - **Filler:** some lists repeat polygon 0 of world 0, sometimes with its kind bits changed.
 - **Checked** on all 1,990 paths (63,950 points): the walk from the first point ends on the stored last list, and every
   id names a polygon that can be drawn. A list has 584 ids on average, 16% of the zone's polygons.
+- **The waving water is drawn in the list's order** (2026-12-24; `worldview.ts` drawWaves, zone flag 0x200, game camera).
+  In Hang Eight's falls the foam (y 0) lies 32 units over see-through water sheets and the waves lift vertices by up to
+  127, so in the depth buffer the lower sheets cut through the foam in patches that changed every frame. The waved
+  polygons are now tested against the depths of the rest, not each other's, and written to the depth buffer after.
+  Against a picture of all the world's polygons in the list's order with no depth test, at 89 places of 19 20 21 1D 22:
+  at most 0.35% of the pixels differ (before: up to 2.5%). The orbit and free cameras have no list and keep the old way.
 - **In the engine:** the lists only choose which polygons are drawn (`worldview.ts` keepListed, an index buffer rebuilt
   when the point changes); the depth buffer still orders them. Before, the game camera drew the whole zone, and in the
   warp room (02), where the camera circles close to the walls, the wall behind it covered up to 93% of the picture. In
@@ -1488,7 +1518,7 @@ handlers of an earlier one):
 | 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | yes (2026-12-20) |
 | g_updateMask 0x1000000 | "DirnD" | 80045C18 / 80045D88 / 80045F40 / default emits | | no |
 
-(0x20000, in 15 17 18 19 1B 20 21 24, is the path-grid slide of the collision code, not a renderer.) g[136] / g[137] /
+(0x20000, in 15 17 18 19 1B 20 21 24, is the channel of the collision code, not a renderer.) g[136] / g[137] /
 g[149] are the GOOL globals 8006CB70 + 4·i; g[136] is set by the sewer script SeweC (0 or 0x8080). Without flags the
 default renderer does RTPT and uses the vertex colours as they are: no fog in most levels.
 
