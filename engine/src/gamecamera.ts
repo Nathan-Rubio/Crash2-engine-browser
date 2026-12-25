@@ -12,8 +12,7 @@
 // FUN_80022E74, FUN_80022F58) the gates of types 3, 1 and 5 start (FUN_8002648C); the paths' events to the player
 // (property 0x198, FUN_80023084); camera_set_path (800200A8) with its walk over the path's spawn and kill lists (to
 // `spawns`, gool/spawnqueue.ts) but without its SLST and chunk work, and everything they call for the position and
-// rotation. Not yet: the pad's look up/down states (800237F8: without a player the states stay at rest, as in the
-// game when Crash's flag 0x80 is clear).
+// rotation, with the look states (800237F8) that move the camera ahead of Crash by the way he goes.
 import { entryName, type Nsf } from "./nsf.ts";
 import { propertyCount, propertyFind, propertyGet, propertyInt, propertyList, type PropertyList } from "./entity.ts";
 import { isqrt, type Trig } from "./trig.ts";
@@ -139,17 +138,24 @@ export interface CameraPlayerSink {
   broadcast(event: number): void;
   /** g_player + 0x18 = the zone (follow mode 7, FUN_80022E74). */
   setZone(zoneEid: number): void;
+  /**
+   * What the look states (FUN_800237F8) read of g_player: `free` is bit 7 of the word at +0xAC, `facing` its yaw
+   * (rot.y, +0x70), `byFacing` bit 0x4000000 of its state flags (+0x100); `held` the pad's held word (80069948): the
+   * last frame's, as the pad is read with the objects (8001C750), after the camera; in a demo the recorded one.
+   */
+  look(): { free: boolean; facing: number; byFacing: boolean; held: number } | null;
   /** FUN_80034238: the level's music may start (state 0 → 1). */
   musicStart?(): void;
 }
 
 /**
- * FUN_800236DC(state, table, 0): moves state[0] (0..0x400) toward 0x400 while state[2] > 0, toward 0 while it is < 0
+ * FUN_800236DC(state, table, dir): moves state[0] (0..0x400) toward 0x400 while dir > 0, toward 0 while it is < 0; a
+ * dir of 0 (the default here) takes state[2] instead
  * (0: left alone), at a speed state[1] that changes by table[2] a frame toward the wanted speed: the distance left,
  * shifted down by table[3] once within table[0] (at least 1), at most table[1].
  */
-function animate(state: number[], at: number, table: readonly number[]): void {
-  const dir = state[at + 2];
+function animate(state: number[], at: number, table: readonly number[], dir = 0): void {
+  dir ||= state[at + 2];
   if (dir === 0) return;
   const goal = dir >= 0 ? 0x400 : 0;
   let value = state[at];
@@ -180,6 +186,8 @@ function animate(state: number[], at: number, table: readonly number[]): void {
 const ANIM_LOOK = [0x40, 0x40, 0x20, 3] as const;
 const ANIM_SPIN = [0x18, 0x18, 8, 1] as const;
 const ANIM_NEAR = [0x18, 0x18, 8, 1] as const;
+/** 8005BB48 and 8005BB58: the two look states' (FUN_800237F8). */
+const ANIM_WINDOW = [[34, 12, 3, 3], [170, 60, 13, 3]] as const;
 
 export interface SpawnSink {
   /** FUN_8001A054: queue entity keys with a request (0x13C spawn, 0x13B kill). */
@@ -237,7 +245,14 @@ export class GameCamera {
   // overlap 0x700's 8005BA00 / 8005BA04 as in the game)
   private readonly extra = new Array<number>(16).fill(0);
   private flag99b = 0; // 8005B99B
-  private readonly window = [0, 0]; // 8005BA34 / 8005BA4C: the two look states' blend (0..0x400), at rest
+  /**
+   * The two look states (8005BA28 and 8005BA40): [0] Crash going right (0) or left (1), [1] away from the camera (0)
+   * or toward it (1); `on` is the state in force, `next` the wanted one, `wait` a counter and `blend` its three
+   * animation words (8005BA34 / 8005BA4C: 0..0x400, how much of the second distances the camera uses).
+   */
+  private readonly looks = [0, 1].map(() => ({ on: 0, next: 0, wait: 0, blend: [0, 0, 0] }));
+  private lookWay = 0; // 8005B9BC: the directions Crash's yaw gave last frame
+  private lookHeld = 0; // 8005B9C0: for how many frames, up to 15
   /** 8005B994: the follow mode, 5 normally; gates of types 3, 1 and 5 start 6, 7 and 9 (FUN_8002648C). */
   followMode = 5;
   /**
@@ -303,6 +318,7 @@ export class GameCamera {
     this.nearCentre = 0;
     // 8005B9F4..FC and 8005BA08..10, the two animated message words (the targets they blend to are kept)
     for (const i of [3, 4, 5, 8, 9, 10]) this.extra[i] = 0;
+    this.lookWay = this.lookHeld = 0;
     this.zone = null;
     this.path = null;
     this.progress = 0;
@@ -334,6 +350,7 @@ export class GameCamera {
     }
     this.flag99b = 0;
     this.checkBounds(target);
+    this.lookStates();
     this.processRequests();
     this.gameMode = flags & 0x400 ? 0 : 0x100;
     // a follow mode runs instead of the path's mode; on the frame it ends the mode runs too, told (but for mode 6)
@@ -777,6 +794,46 @@ export class GameCamera {
     this.position[2] -= by >> 8;
   }
 
+  /**
+   * FUN_800237F8: which way Crash goes, seen from the camera, picks between the two distance windows of property 0x142
+   * and the two pitches of 0x16E. The directions are bits: 1 away, 2 right, 4 toward the camera, 8 left. They come
+   * from Crash's yaw against the steering yaw once it has given the same ones for 16 frames, and from the pad's held
+   * directions (or, with `byFacing`, cross for 1 and circle for 4) at once. A state's blend then glides over.
+   */
+  private lookStates(): void {
+    const p = this.player?.look();
+    let way = 0;
+    if (p?.free) {
+      const held = p.held;
+      const a = ((p.facing - this.steerYaw) << 20) >> 20;
+      if (a >= 113 && a < 1935) way = 2;
+      else if (a >= -1934 && a < -112) way = 8;
+      if (a >= -909 && a < 910) way |= 4;
+      else if (a < -1137 || a >= 1138) way |= 1;
+      if (way !== this.lookWay) {
+        this.lookWay = way;
+        this.lookHeld = 0;
+        way = 0;
+      } else if (++this.lookHeld < 16) way = 0;
+      else this.lookHeld = 15;
+      if (p.byFacing) way |= held & 0x40 ? 1 : held & 0x20 ? 4 : 0;
+      else way |= (held & 0x1000 ? 1 : held & 0x4000 ? 4 : 0) | (held & 0x2000 ? 2 : held & 0x8000 ? 8 : 0);
+    }
+    this.looks.forEach((s, i) => {
+      const [first, second] = i === 0 ? [2, 8] : [1, 4];
+      const next = way & first ? 0 : way & second ? 1 : s.next;
+      if (next !== s.next) {
+        s.next = next;
+        s.wait = 0;
+      }
+      if (s.next !== s.on && ++s.wait > 0) {
+        s.on = s.next;
+        s.blend[1] = 0;
+      }
+      animate(s.blend, 0, ANIM_WINDOW[i], s.on ? 1 : -1);
+    });
+  }
+
   // ---- where the player is (FUN_8002433C, FUN_80023B04) ----
 
   /** FUN_80023B04: the distance window (property 0x142) at a spot: near and far edge, x.8. */
@@ -792,7 +849,7 @@ export class GameCamera {
       settings = p.items[this.settingsItem] ?? p.items[0];
       rot = p.items[1];
     }
-    const look = this.window[mode === 0 ? 1 : 0];
+    const look = this.looks[mode === 0 ? 1 : 0].blend[0];
     let v = settings ? find(settings, 0x142, s.progress, 0, 3)?.values : undefined;
     if (!v && rot) v = find(rot, 0x142, s.progress, 0, 3)?.values;
     if (!v) return [0, 0];
@@ -1110,7 +1167,7 @@ export class GameCamera {
   private pitchOffset(): number {
     const v = this.settings ? find(this.settings, 0x16e, this.progress, 0, 3)?.values : undefined;
     if (!v) return 0;
-    const look = this.window[1];
+    const look = this.looks[1].blend[0];
     if (look === 0) return v[0];
     return look === 0x400 ? v[1] : lerpAngle(v[0], v[1], look >> 2);
   }

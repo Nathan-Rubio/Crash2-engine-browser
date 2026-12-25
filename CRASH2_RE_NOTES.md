@@ -71,7 +71,8 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 (section "Zone render flags"; `gamecamera.ts` renderSettings, `worldview.ts` shader, the page's "Fog and light" box).
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
-Next: the last zone renderer (DirnD, 80045C18); the pad's look states (800237F8).
+The camera's look states (800237F8) ported 2026-12-24 (section "The look states").
+Next: the last zone renderer (DirnD, 80045C18).
 Zone activation ported and the eel's electric water shows (2026-12-24; sections "Zone activation" and "Zone render
 flags"): fruit left over from broken crates is gone after a death, and level 0F has its lightning.
 Collision codes 29-38 send their camera messages (2026-12-20; section "World collision", "Camera trigger cells").
@@ -1295,7 +1296,7 @@ pillar (at angle 3636) is held there by those cells, as in the game.
 Turtle Woods = 0x1E was seen); command 10 (80012E4C); the real game in DuckStation.
 
 **camera_update (80026CA0)**, with a player and `g_updateMask & 2`; target = player + 0x60:
-camera_bounds_check, the look states (800237F8, pad-driven: at rest here), the message queue (8002609C: 0 gates,
+camera_bounds_check, the look states (800237F8, below), the message queue (8002609C: 0 gates,
 0x100 settings item, 0x200/0x300 gate mask 8005B9E4, 0x400 8005B99B, 0x500-0x800 not ported), then the mode:
 - **0 / 3** (camera_mode0 / camera_mode3): camera_window_side measures the player along the view (mode 0:
   across, x·sin − z·cos of −yaw; mode 3: x·cos + z·sin; mode 8: height). Before the window: camera_chase pushes the
@@ -1339,6 +1340,25 @@ levels 03, 06, 08, 09.
 - Mode 8 (800225C0) is mode 0's code; FUN_800242F8 makes it measure the player by height.
 
 **camera_ease (80023E60)**: its last argument, when 0 or more, replaces the speed rule: the step is distance × arg >> 8.
+
+**The look states (FUN_800237F8, every frame between camera_bounds_check and the messages; ported 2026-12-24,
+`gamecamera.ts` lookStates, `test/looks.ts`).** Property 0x142 has two distance windows, [near, far] and [near2, far2],
+and 0x16E two pitches; two states blend between them by the way Crash goes.
+- State 0 (8005BA28): right = 0, left = 1; for modes 3, 4, 10 (the window). State 1 (8005BA40): away from the camera
+  = 0, toward it = 1; for mode 0's window and for 0x16E in every mode. Each is 6 words: the state in force, the wanted
+  one, a counter, and at +0xC the animation words of camera_anim_step (800236DC): the blend 0..0x400, its speed.
+  Tables 8005BB48 [34, 12, 3, 3] and 8005BB58 [170, 60, 13, 3]: about 90 and 25 frames for a whole swing.
+- Nothing changes unless player + 0xAC has 0x80 (the blends go on). a = player + 0x70 (his yaw) − 80060914, folded:
+  113..1934 right, −1934..−113 left; |a| ≤ 909 toward, |a| > 1137 away. These count once they have been the same for
+  16 frames (8005B9BC the directions, 8005B9C0 the count; camera_reset clears both, not the states).
+- The pad's held word (80069948) counts at once: up away, down toward, right, left; while the player's state flags
+  (+0x100) have 0x4000000, cross is away and circle toward, and left and right do not count. The pad is read with the
+  objects (8001C750), after the camera: it is the last frame's.
+- Most levels use it: on nearly every mode 0 path the camera backs away when Crash runs toward it (Turtle Woods 1400 →
+  2700), and on many mode 3 paths it runs 1200 ahead of him. **Level 16's death route needs it:** going left through
+  zones 42 and 43 (window [−2, 2], [1198, 1202]) the camera reaches the end of its path before Crash turns onto the
+  spinning pillars, and so takes the link onto 43 path 0. At rest it stayed behind and never followed him.
+- A new level starts with both states 0 in the engine; the game keeps them from the level before.
 
 **Gates (FUN_8002648C(gate, side), side 1 = the path's start, 2 = its end)**, handler = 80010468[type − 1]:
 - 1 (8002655C) and 3 (8002657C): unless the follow mode is already 7 (6), set it; then link number gate[1] in the
@@ -1403,7 +1423,7 @@ smoothed as mode 4; the camera moves by |d| × 3536 >> 12; camera_set_path, came
 8005B9E8 by 8005B9F4 >> 2, with 8005BA08 it gets + 8005BA08 × 0xE6 >> 10; after the limits, with 8005BA08 the yaw
 gets + 8005BA00 × 8005BA08 >> 10. The words: message 0x500 (index 0) sets 8005B9E8 and 8005B9EC, 0x600 starts
 8005B9F4 toward 0x400 (and sets 8005B9F0) or back to 0, 0x700 sets 8005BA00 / 8005BA04 and starts 8005BA08, 0x800
-ends it. Only mode 4 animates them (and the look states, 800237F8, not ported), so elsewhere they keep their value.
+ends it. Only mode 4 animates them, so elsewhere they keep their value.
 camera_turn also has a branch on byte 8005B997 (1: the path's angles, else the angles toward the player, without the
 blends), but nothing writes that byte.
 

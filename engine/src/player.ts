@@ -106,6 +106,10 @@ export class Player {
           const p = ram.r32(G.player);
           if (p) ram.w32(p + 0x18, this.zone(eid));
         },
+        look: () => {
+          const p = ram.r32(G.player);
+          return p ? { free: (ram.r32(p + 0xac) & 0x80) !== 0, facing: ram.r32(p + 0x70), byFacing: (ram.r32(p + 0x100) & 0x4000000) !== 0, held: ram.r32(0x80069948 | 0) } : null;
+        },
         musicStart: () => rt.sound.musicStart(),
       };
       rt.checkpointCamera = {
