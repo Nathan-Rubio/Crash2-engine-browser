@@ -44,13 +44,13 @@ export function startLevel(
 ): Started {
   const pages = [...nsf.textures.values()];
   const layers = new Map([...nsf.textures.keys()].map((eid, i) => [eid, i]));
-  const worlds = new Map<number, { mesh: ReturnType<typeof buildWorldMesh>; sky: boolean }>();
+  const worlds = new Map<number, { mesh: ReturnType<typeof buildWorldMesh>; sky: boolean; scenery: ReturnType<typeof decodeScenery> }>();
   let skies = 0, polygons = 0, skipped = 0, missing = 0;
   for (const e of nsf.entries.values()) {
     if (e.type !== 3) continue;
     const s = decodeScenery(e.items);
     const mesh = buildWorldMesh([s], layers);
-    worlds.set(e.eid, { mesh, sky: s.sky });
+    worlds.set(e.eid, { mesh, sky: s.sky, scenery: s });
     skies += Number(s.sky);
     polygons += mesh.polygons;
     skipped += mesh.skipped;

@@ -14,7 +14,7 @@
 //   offset is the line height; the '&' glyph (font+0x80) is the box drawn behind a text whose obj+0xAC has 0x4000000.
 import type { Ram } from "./ram.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type WorldMesh } from "./worldmesh.ts";
-import { NO_FLASH, cameraAxes, cosSin, objectGteMatrix, type ObjectDraw } from "./objmesh.ts";
+import { NO_FLASH, cameraAxes, cosSin, depthFade, objectGteMatrix, type ObjectDraw } from "./objmesh.ts";
 
 /** One textured quad of a sprite, a sprite piece or a glyph. */
 export interface FlatQuad {
@@ -104,7 +104,7 @@ function textureAt(ram: Ram, at: number): number[] {
  * The transform setups (table 8005B690 by draw kind obj+0x120, else the zone default 80062AE0) that put a sprite in
  * screen space (80044558: kinds 6, 13; 800446F0: 11, 14) or turn it with the object's matrix alone, through 80043090,
  * at its camera-relative place (80043110), facing the screen (800443EC: kind 2; 800444BC: 4; 80044594: 7; 800444E0:
- * 12, which also fades it toward a colour by depth, not ported). The others turn it with the camera's matrix times the
+ * 12, which also fades it to black by depth: depthFade). The others turn it with the camera's matrix times the
  * object's, as a model.
  */
 const SCREEN_SETUPS = new Set([0x80044558, 0x800446f0]);
@@ -126,7 +126,6 @@ export function flatDraws(ram: Ram, obj: number, count: (what: string) => void):
   const drawKind = ram.u8at(obj + 0x120);
   let setup = ram.r32((0x8005b690 + 4 * drawKind) | 0) >>> 0;
   if (!setup) setup = ram.r32((0x8005b690 + 4 * ram.r32(0x80062ae0 | 0)) | 0) >>> 0;
-  if (setup === 0x800444e0) count("sprite: draw kind 12's depth fade (800444E0)");
   const quads: FlatQuad[] = [];
   if (kind === 2) {
     // the render mode picks the draw: obj+0x121, else 3 for draw kinds 6 / 13, else 80062ADC; mode 3 is the sprite
@@ -176,8 +175,9 @@ export function flatDraws(ram: Ram, obj: number, count: (what: string) => void):
   // screen space: (x >> 8, −(y >> 8), H) in GTE terms (80044558); y up in the view is −GTE y × 8 / 5
   matrix.set(screen ? [pos[0], pos[1] * 1.6, 0, 1] : [pos[0], pos[1], pos[2], 1], 12);
   const amount = ram.s16(obj + 0x26);
-  return [flatDraw(ram, obj, quads, tpagOf(ram, rec + 4), matrix, screen, facing, ram.r32(obj + 0x118) | 0,
-    [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096])];
+  const draw = flatDraw(ram, obj, quads, tpagOf(ram, rec + 4), matrix, screen, facing, ram.r32(obj + 0x118) | 0,
+    [ram.u8at(obj + 0x3a), ram.u8at(obj + 0x3c), ram.u8at(obj + 0x3e), amount / 4096]);
+  return [{ ...draw, fade: depthFade(ram, setup) }];
 }
 
 function flatDraw(

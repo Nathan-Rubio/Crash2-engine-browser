@@ -5,13 +5,14 @@
 // from its neighbours), its path yaw becomes 80060914 (the pad steers relative to it), and its position and angles
 // g_cameraPos / g_cameraRot, as main_loop has them.
 // The objects the runtime queued for drawing each frame come out of draws() (objmesh.ts) for the view.
-import type { Nsf } from "./nsf.ts";
+import { entryName, type Nsf } from "./nsf.ts";
 import { G, GoolRuntime, type LevelCarry } from "./gool/runtime.ts";
 import { SpawnQueue } from "./gool/spawnqueue.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import type { AudioMessage } from "./audio/host.ts";
 import type { CardPort } from "./memcard.ts";
 import { objectDraws, type ObjectDraw } from "./objmesh.ts";
+import { groundMaps, type GroundMaps } from "./ground.ts";
 import { particleFields, stepEffects, type EffectSettings, type ParticleField } from "./effects.ts";
 
 /** The pad's held-word bits (pad_update 800158E0). */
@@ -51,6 +52,7 @@ export class Player {
     this.carry = carry;
     this.audio = audio;
     this.card = card;
+    this.dirt = [...nsf.entries.values()].find((e) => entryName(e.eid) === "DirnD")?.items ?? null;
     this.restart();
   }
 
@@ -188,7 +190,7 @@ export class Player {
     held: number,
     zoneEid: number | null,
     steerYaw: number,
-    camera: { position: number[]; rotation: number[]; objectSettings?: () => [number, number][]; effectSettings?: () => EffectSettings; projection?: number; zone?: { worlds: number[] } | null } | null = null,
+    camera: { position: number[]; rotation: number[]; objectSettings?: (g149: number) => [number, number][]; effectSettings?: () => EffectSettings; projection?: number; zone?: { worlds: number[] } | null } | null = null,
     gameMode: number | null = null,
   ): void {
     if (!this.obj) return;
@@ -229,11 +231,15 @@ export class Player {
       rt.ram.w32(0x80060934 | 0, 0);
       rt.ram.w32(0x80060938 | 0, rt.cos(yaw) >> 4);
       // FUN_80020A24 (from camera_setup_matrices): the zone's object render mode and values
-      for (const [at, v] of camera.objectSettings?.() ?? []) rt.ram.w32(at, v);
+      for (const [at, v] of camera.objectSettings?.(this.renderGlobals[2]) ?? []) rt.ram.w32(at, v);
       if (camera.effectSettings) {
         stepEffects(rt.ram, rt.ram.r32(0x80062ad8 | 0), camera.effectSettings(), rt.paused, rt.ram.r32(G.updateMask));
         this.fields = particleFields(rt.ram, rt, rt.ram.r32(G.updateMask));
       }
+      // under g_updateMask 0x1000000 (80021710): the maps that raise the ground around Crash, by g[144] (8006CDB0)
+      const crash = rt.ram.r32(G.player);
+      this.ground = rt.ram.r32(G.updateMask) & 0x1000000 && crash && this.dirt
+        ? groundMaps(this.dirt, rt.ram.r32(0x8006cdb0 | 0), rt.ram.r32(crash + 0x60) >> 8, rt.ram.r32(crash + 0x68) >> 8) : null;
       // under flags 0x800004 and 0x100 the two light points: the objects in 8006CC48 (80062A58 / A5C) and 8006CD50
       // (80062A60 / A64), camera-relative in world units as (y & 0xFFFE) << 16 | x and z; far away (0x80008000,
       // −0x8000) without. 0x100's setup comes second and also leaves 8006CC48's far while 8006CC4C >> 8 is 0
@@ -341,6 +347,10 @@ export class Player {
 
   /** The stars, rain, snow and dots of this frame (effects.ts), drawn by main_loop before the objects update. */
   fields: ParticleField[] = [];
+  /** What raises the ground over Crash while he digs (ground.ts); null when he does not. */
+  ground: GroundMaps | null = null;
+  /** The entry DirnD's items (levels 15 and 24). */
+  private dirt: Uint8Array[] | null = null;
 
   /** What camera_update follows (80026CA0): Crash's position, or 8006CD70 while g_updateMask has 0x20000. */
   cameraTarget(): number[] {

@@ -9,7 +9,8 @@
 //   the zone's background (frame_end 8001645C), with the game's projection distance H (focal length H / 192);
 // - orbit: behind and above the stand-in, the mouse turns it;
 // - free: fly anywhere (WASD/QE, mouse to look, wheel for speed). Orbit and free draw every world of the level.
-import { LOD_SHIFTS } from "./scenery.ts";
+import { raisedGround, type GroundMaps } from "./ground.ts";
+import { LOD_SHIFTS, type Scenery } from "./scenery.ts";
 import { TABLE_HEAD, WORLD_STRIDE, type PrimitiveList, type WorldMesh } from "./worldmesh.ts";
 import type { GameCamera } from "./gamecamera.ts";
 import { PAD, type Player, shrunkProjection } from "./player.ts";
@@ -63,6 +64,8 @@ uniform ivec3 uDarkCam;
 // offset), the camera's x + y in world units (scratch 204)
 uniform int uWave[16];
 uniform int uWaveCam;
+// the raised ground (ground.ts): aFirst.xy is the vertex's place along the polygon's first two sides, in eighths
+uniform bool uGround;
 // 0x200 and 0x40: how far past screen depth 600 the near fade reaches (928 / 728: 80043DA0, 80043EC0); 0x40's pulse,
 // the IR0 its marked vertices take (80043D54)
 uniform int uNear;
@@ -292,6 +295,12 @@ void main() {
   uint clut = r0 >> 16, page = r1 >> 16;
   uint uv = corner == 0u ? r0 & 0xffffu : corner == 1u ? r1 & 0xffffu : corner == 2u ? r2 & 0xffffu : r2 >> 16;
   vUv = vec2(float(uv & 0xffu), float(uv >> 8));
+  if (uGround) {
+    uint uvs[4] = uint[4](r0 & 0xffffu, r1 & 0xffffu, r2 & 0xffffu, r2 >> 16);
+    ivec2 a = ivec2(uvs[corner] & 0xffu, uvs[corner] >> 8);
+    ivec2 b = ivec2(uvs[corner + 1u] & 0xffu, uvs[corner + 1u] >> 8), c = ivec2(uvs[corner + 2u] & 0xffu, uvs[corner + 2u] >> 8);
+    vUv = vec2((8 * a + int(aFirst.x) * (b - a) + int(aFirst.y) * (c - a)) >> 3);
+  }
   if (uModel && aFirst.y != 0.0) {
     uint to = uint(aFirst.x + 0.5);
     uint uv2 = to == 0u ? r0 & 0xffffu : to == 1u ? r1 & 0xffffu : r2 & 0xffffu;
@@ -382,7 +391,7 @@ void main() {
 
 export interface WorldLevel {
   /** Every world (WGEO) of the level by entry ID; sky domes are drawn around the camera, before the others. */
-  worlds: Map<number, { mesh: WorldMesh; sky: boolean }>;
+  worlds: Map<number, { mesh: WorldMesh; sky: boolean; scenery: Scenery }>;
   /** Raw 64 KB texture chunks, by layer. */
   pages: Uint8Array[];
   /** Where the level starts (the first spawn record): world units. */
@@ -501,7 +510,7 @@ export class WorldView {
   private readonly program: WebGLProgram;
   private readonly uniforms: Record<string, WebGLUniformLocation | null> = {};
   private pages: WebGLTexture | null = null;
-  private worlds = new Map<number, Gpu & { sky: boolean }>();
+  private worlds = new Map<number, Gpu & { sky: boolean; scenery: Scenery }>();
   private objectMeshes = new Map<string, Gpu>();
   private lists: DrawLists | null = null;
   private layers = new Map<number, number>();
@@ -533,7 +542,7 @@ export class WorldView {
     this.program = program;
     for (const name of ["uMatrix", "uTable", "uTimer", "uLodShift", "uPages", "uTextured", "uMode", "uModel", "uFlash", "uFlip", "uKind", "uAdditive", "uSplit", "uSplitRow", "uSplitPart", "uDepthShift", "uLightRow1", "uLightRow3", "uLightFar", "uLightAmount", "uSpec",
       "uRenderer", "uWaterArgs", "uWaterSin", "uWaterColor", "uFarColor", "uCue", "uDarkLights", "uDarkCam", "uWave",
-      "uWaveCam", "uBeyond", "uNear", "uPulse", "uLightA", "uLightB"]) {
+      "uWaveCam", "uBeyond", "uNear", "uPulse", "uLightA", "uLightB", "uGround"]) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     this.addControls();
@@ -550,7 +559,7 @@ export class WorldView {
     this.layers = level.layers;
     this.lists = level.lists;
     gl.deleteTexture(this.pages);
-    for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky });
+    for (const [eid, w] of level.worlds) this.worlds.set(eid, { ...this.upload(w.mesh), sky: w.sky, scenery: w.scenery });
     this.marker ??= this.upload(markerMesh());
     this.camera = level.camera;
     this.player = level.player;
@@ -631,11 +640,21 @@ export class WorldView {
 
   private upload(mesh: WorldMesh): Gpu {
     const gl = this.gl;
+    const { vao, buffer } = this.vertices();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+    const table = this.texture(gl.TEXTURE_2D);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
+    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives, pieces: mesh.pieces, triangles: mesh.triangles, waved: mesh.waved };
+  }
+
+  /** An empty vertex buffer in the world mesh's layout. */
+  private vertices(): { vao: WebGLVertexArrayObject; buffer: WebGLBuffer } {
+    const gl = this.gl;
     const vao = gl.createVertexArray()!;
     const buffer = gl.createBuffer()!;
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
     for (let i = 0; i < 5; i++) gl.enableVertexAttribArray(i);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, WORLD_STRIDE, 0);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, WORLD_STRIDE, 12);
@@ -643,9 +662,36 @@ export class WorldView {
     gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, WORLD_STRIDE, 28);
     gl.vertexAttribPointer(4, 3, gl.FLOAT, false, WORLD_STRIDE, 32);
     gl.bindVertexArray(null);
-    const table = this.texture(gl.TEXTURE_2D);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1024, mesh.table.length / 1024, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, mesh.table);
-    return { vao, buffer, table, groups: mesh.groups, primitives: mesh.primitives, pieces: mesh.pieces, triangles: mesh.triangles, waved: mesh.waved };
+    return { vao, buffer };
+  }
+
+  private groundVertices: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer } | null = null;
+
+  /**
+   * The mound over Crash while he digs (ground.ts), over the flat ground of the same polygons: the game puts those 40
+   * depth slots further back (80046870), here a small offset toward the camera does.
+   */
+  private drawGround(maps: GroundMaps, matrix: Float32Array, worlds: (Gpu & { sky: boolean; scenery: Scenery })[], list: Uint16Array | null, order: number[]): void {
+    const gl = this.gl;
+    this.groundVertices ??= this.vertices();
+    const depth = (x: number, y: number, z: number) => matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+    gl.uniform1i(this.uniforms.uGround, 1);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-1, -4);
+    for (const world of worlds) {
+      if (world.sky) continue;
+      const place = list ? order.findIndex((eid) => this.worlds.get(eid) === world) : 0;
+      const polys = list ? new Set([...list].filter((id) => id >> 13 === place).map((id) => (id & 0x7ff) + ((id >> 11) & 3 ? world.triangles ?? 0 : 0)))
+        : world.scenery.polys.keys();
+      const data = raisedGround(world.scenery, maps, polys, depth, this.distance());
+      if (!data.byteLength) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.groundVertices.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      const none: [number, number] = [0, 0];
+      this.draw({ ...this.groundVertices, table: world.table, groups: [none, none, none, none, [0, data.byteLength / WORLD_STRIDE]] }, matrix);
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1i(this.uniforms.uGround, 0);
   }
 
   private addControls(): void {
@@ -1067,7 +1113,20 @@ export class WorldView {
   private setObject(d: ObjectDraw, reflections: boolean): void {
     const gl = this.gl;
     const u = this.uniforms;
-    gl.uniform4f(u.uFlash, d.flash[0] / 255, d.flash[1] / 255, d.flash[2] / 255, d.flash[3]);
+    // the depth fade of draw kinds 8, 12 and 15 (objmesh.ts depthFade), by the depth of the object's place, as the
+    // world's own fade goes by its vertices' (uRenderer 0x20)
+    let flash = d.flash, more = 0;
+    if (d.fade && this.effects) {
+      const { forward } = this.axes();
+      const past = Math.floor(forward.reduce((n, f, a) => n + f * (d.matrix[12 + a] - this.position[a]), 0)) - d.fade.start;
+      if (past >= 0) {
+        const own = Math.round(flash[3] * 4096);
+        more = Math.min(past * 2 ** d.fade.shift, 4096);
+        const color = d.fade.color ?? [flash[0], flash[1], flash[2]];
+        flash = [color[0], color[1], color[2], Math.min(own + more, d.fade.most) / 4096];
+      }
+    }
+    gl.uniform4f(u.uFlash, flash[0] / 255, flash[1] / 255, flash[2] / 255, flash[3]);
     gl.uniform1i(u.uFlip, Number(d.mirrored !== reflections));
     gl.uniform1i(u.uKind, d.light ? d.kind : 0);
     gl.uniform1i(u.uAdditive, Number(d.kind === ADDITIVE_KIND && !d.quads));
@@ -1083,7 +1142,7 @@ export class WorldView {
       gl.uniform3i(u.uLightRow1, ...d.light.row1);
       gl.uniform3i(u.uLightRow3, ...d.light.row3);
       gl.uniform3i(u.uLightFar, ...d.light.far);
-      gl.uniform1i(u.uLightAmount, d.light.amount);
+      gl.uniform1i(u.uLightAmount, more ? Math.min(((d.light.amount << 16) >> 16) + more, 4096) : d.light.amount);
     }
   }
 
@@ -1311,14 +1370,14 @@ export class WorldView {
     }
     gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const shape = (3 / 4) * (DRAWN_HALF / SCREEN_HALF);
     const w = Math.min(width, Math.round(height / shape));
     const h = Math.min(height, Math.round(width * shape));
     const [x0, y0] = [Math.floor((width - w) / 2), Math.floor((height - h) / 2)];
     gl.viewport(x0, y0, w, h);
     gl.enable(gl.SCISSOR_TEST);
-    gl.depthMask(true);
     // the game camera's background: one colour, or two split at a line that moves with the pitch (frame_end)
     const game = this.cameraMode === "game" && this.camera;
     const drawn = game && this.player ? this.player.picture : { shift: 0, cover: 0, filled: true, fillsNext: true };
@@ -1331,7 +1390,6 @@ export class WorldView {
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.scissor(x0, y0, w, h);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
     // the picture streams' draws into the texture pages (opcode 0x4D: the warp room's save slot pictures)
     if (this.player && this.pages) {
       for (const eid of this.player.changedPages()) {
@@ -1382,6 +1440,9 @@ export class WorldView {
     // and 0x200's wave adds the camera's x + y (scratch 192 + 196) to their camera-relative vertices
     const cam8 = this.player ? [0, 1].map((a) => this.player!.runtime.ram.r32((0x800607f4 + 4 * a) | 0) >> 8) : [0, 0];
     gl.uniform1i(u.uWaveCam, cam8[0] + cam8[1]);
+    // the sky lies behind everything, however near its dome is: it and what goes under the list's gaps get depths of
+    // their own behind the world's, so neither can hide any of it
+    gl.depthRange(0.75, 1);
     for (const sky of skies) this.draw(sky, this.matrix([0, 0, 0]), listed);
     gl.uniform1i(u.uWaveCam, 0);
     // the stars, rain, snow and dots (effects.ts), for the game camera: those in the last slots go behind the world,
@@ -1390,7 +1451,6 @@ export class WorldView {
     const ordered = !!game && !!this.player && !this.player.drawsWorld;
     for (const f of fields) if (!ordered && f.slot <= 1) this.drawField(f, true);
     gl.useProgram(this.program);
-    if (skies.length) gl.clear(gl.DEPTH_BUFFER_BIT);
     const ram = this.player?.runtime.ram;
     if (ram) gl.uniform3i(u.uDarkCam, ...([0, 1, 2].map((a) => ram.r32((0x800607f4 + 4 * a) | 0) >> 8) as [number, number, number]));
     const matrix = this.matrix(this.position);
@@ -1404,16 +1464,20 @@ export class WorldView {
     // show it. Once more by depth if it is far away, for gaps in front of something listed; not if it is near, where the
     // game leaves out what would stand in the camera's way
     if (listed) {
+      gl.depthRange(0.5, 0.75);
       under(0, "solid");
-      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.depthRange(0, 0.5);
       under(FAR_GAPS, "solid");
     }
+    gl.depthRange(0, 0.5);
     // render mode 12's reflections go in deeper depth slots than the floor (248(v1)): drawn before the world, the
     // floor's solid texels hide them and its see-through ones blend over them
     if (!ordered) this.drawObjects(matrix, draws, "reflections");
     // everything solid first, then what shows through, as the game's far-to-near order comes out: a portal's rings
     // blend over the solid disc behind them, water over what is under it
     for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "solid");
+    const ground = this.effects ? this.player?.ground : null;
+    if (ground) this.drawGround(ground, matrix, shown, list ?? null, zone?.worlds ?? []);
     let crash = false;
     if (!ordered) crash = this.drawObjects(matrix, draws, "solid");
     if (waves) this.drawWaves(zone!.worlds.map((eid) => this.worlds.get(eid)), list!, matrix);
@@ -1486,7 +1550,8 @@ export class WorldView {
     let renderer = r?.renderer ?? 0;
     // 0x200000: the depth cue of 0x20 while g[149] is 0, else the lightning (8004599C)
     if (renderer === 0x200000 && g149 === 0) renderer = 0x20;
-    // not ported yet: DirnD (80045C18)
+    // the raised ground's handlers take the place of whatever the zone asked for; its flat polygons are the default's
+    if (this.player?.ground) renderer = 0;
     if (![8, 0x20, 0x8000, 0x800004, 0x200, 0x100, 0x40, 0x200000].includes(renderer) || !this.effects) renderer = 0;
     gl.uniform1i(u.uRenderer, renderer);
     if (!r) return renderer;

@@ -35,6 +35,10 @@ export interface ObjectDraw {
   matrix: Float32Array;
   /** The flash colour (0-255 each) and how far vertex colours go toward it (obj+0x26 / 4096). */
   flash: [number, number, number, number];
+  /**
+   * More flash by depth, in zones whose world fades to black in the distance (zone flag 0x20; depthFade). Null: none.
+   */
+  fade?: DepthFade | null;
   /** scale x < 0: the game swaps which winding is the front (gool_object_render sets bit 31 of the record word). */
   mirrored: boolean;
   /** Render mode (obj+0x121, else the zone default) and emitter kind (obj+0x122). */
@@ -230,6 +234,35 @@ export function cameraAxes(m: number[][], out: Float32Array): void {
  */
 export const ADDITIVE_KIND = 2;
 
+/** How the draw kinds 8, 12 and 15 add to an object's flash amount by its depth. */
+export interface DepthFade {
+  /** The depth (TRZ, the object's place along the view) it starts at, and the shift past it. */
+  start: number;
+  shift: number;
+  /** The colour it goes toward in place of the object's own flash colour (0-255 each); null keeps that (kind 15). */
+  color: [number, number, number] | null;
+  /** The most the amount comes to (of 4096). */
+  most: number;
+}
+
+/**
+ * The transforms (table 8005B690 by draw kind) 80044468 (kind 8, models), 800444E0 (12, sprites) and 800447DC (15, lit
+ * models) end with: d = TRZ − 80062ABC; when d >= 0 the flash amount (record word 0x10, a sprite's 8) becomes
+ * itself + (d << 80062AB8), 4096 at most, and, but for kind 15, the flash colour becomes the word at 80062AB8
+ * (object_draw_queue_flush 8003DBE4-8003DBEC puts the shift where the colour should go: black either way, as the
+ * colour's bits are 4 and up). Kinds 8 and 12 are the zone's defaults where its world fades by depth (FUN_80020A24).
+ */
+export function depthFade(ram: Ram, setup: number, most = 4096): DepthFade | null {
+  if (setup !== 0x80044468 && setup !== 0x800444e0 && setup !== 0x800447dc) return null;
+  const word = ram.r32(0x80062ab8 | 0) >>> 0;
+  return {
+    start: ram.r32(0x80062abc | 0) | 0,
+    shift: word & 31,
+    color: setup === 0x800447dc ? null : [(word >>> 20) & 0xff, (word >>> 12) & 0xff, (word >>> 4) & 0xff],
+    most,
+  };
+}
+
 /** The draw kinds (obj+0x120) whose transform (table 8005B690) puts the object in screen space. */
 const SCREEN_KINDS = new Set([6, 11, 13, 14]);
 
@@ -303,6 +336,10 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
     const kind = ram.u8at(obj + 0x122);
     const mode = renderMode(ram, obj);
     if (mode === 10) flash = [0, 0, 0, darkAmount(ram, obj, amount) / 4096];
+    // the transform: the object's draw kind's, or the zone's default for models (gool_object_transform 8001AB6C)
+    let setup = ram.r32((0x8005b690 + 4 * ram.u8at(obj + 0x120)) | 0) >>> 0;
+    if (!setup) setup = ram.r32((0x8005b690 + 4 * ram.r32(0x80062ae4 | 0)) | 0) >>> 0;
+    const fade = depthFade(ram, setup, mode === 10 && obj === (ram.r32(0x8005f38c | 0) | 0) ? 3072 : 4096);
     const light = kind === 4 || kind === 5 ? modelLight(ram, obj, kind) : null;
     // gool_object_render 8001B5A4-8001B6C4: mode 12's record[0x14] = (floor − y) · 32 / the model's scale y (TGEO
     // header +4, not the object's): for Crash the zone's ice height 8006CCE4 (zone flag 0x1000, not when the
@@ -354,6 +391,7 @@ export function objectDraws(ram: Ram, nsf: Nsf, drawn: number[], count: (what: s
       next: ni === fi ? null : svtx.items[ni],
       matrix,
       flash,
+      fade,
       mirrored: ram.r32(obj + 0x78) < 0,
       mode: drawMode,
       kind,

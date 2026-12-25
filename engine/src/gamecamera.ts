@@ -1347,9 +1347,12 @@ export class GameCamera {
    * mode 80062ACC = 1, 6 under flag 1 with property 0x186, 10 under 0x800004; property 0x186's values (80062A3C =
    * p0 << 4, A40 = p2, A44 = p1, AD0 = p3, AD4 = p4, 8006CD48 = p0; without it 8006CD48 = 0x80000000 and AD0 = AD4 =
    * 0, the others kept); under flag 0x1000 property 0x297 (AD0 = p1, AD4 = p2, 8006CCE4 = p0, the ice height).
+   * The draw kinds of objects that name none are 3 for models (80062AE4) and 4 for sprites (80062AE0), but 8 and 12,
+   * which fade them by depth as the world is, under flag 0x20 and under 0x200000 while g[149] is 0 (80021528-8002153C,
+   * 80021678-8002168C), with property 0x1DE's values in 80062AB4..ABC.
    * Returns [address, value] pairs.
    */
-  objectSettings(): [number, number][] {
+  objectSettings(g149 = 0): [number, number][] {
     const at = this.progress;
     const read = (id: number) => (this.settings ? find(this.settings, id, at, 0, 0)?.values ?? null : null);
     const flags = (read(0x185)?.[0] ?? 0) | 0;
@@ -1365,6 +1368,9 @@ export class GameCamera {
     if (ice && ice.length >= 3) out.push([0x80062ad0 | 0, ice[1] | 0], [0x80062ad4 | 0, ice[2] | 0], [0x8006cce4 | 0, ice[0] | 0]);
     if (flags & 0x800004) mode = 10;
     out.push([0x80062acc | 0, mode]);
+    const fades = (flags & 0x20) !== 0 || ((flags & 0x200000) !== 0 && g149 === 0);
+    out.push([0x80062ae4 | 0, fades ? 8 : 3], [0x80062ae0 | 0, fades ? 12 : 4]);
+    if (fades) this.renderSettings(g149).cue.forEach((v, i) => out.push([(0x80062ab4 + 4 * i) | 0, v | 0]));
     return out;
   }
 

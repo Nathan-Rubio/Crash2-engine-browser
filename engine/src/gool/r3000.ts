@@ -25,6 +25,12 @@ export class R3000 {
   /** Allow absolute jumps (j, jal): off for GOOL blocks, on when a test runs a function of the executable itself. */
   absoluteJumps = false;
 
+  /**
+   * The GTE, for tests that run code of the executable which uses it: a cop2 word, with the register's or memory's
+   * value it moves in; returns what it moves out (null: nothing). Without it such words are faults.
+   */
+  gte: ((w: number, value: number) => number | null) | null = null;
+
   /** Runs from `pc` until the code jumps to `ra` (RETURN_ADDRESS). */
   run(ram: Ram, pc: number): void {
     const r = this.r;
@@ -113,6 +119,13 @@ export class R3000 {
         case 0x28: ram.w8((a + imm) | 0, b & 0xff); break;
         case 0x29: ram.w16((a + imm) | 0, b); break;
         case 0x2b: ram.w32((a + imm) | 0, b); break;
+        case 0x12: case 0x32: case 0x3a: {
+          if (!this.gte) throw new NativeFault(`unsupported instruction ${hex(w)} at ${hex(pc)}`);
+          const out = this.gte(w, op === 0x32 ? ram.r32((a + imm) | 0) : b);
+          if (op === 0x3a) ram.w32((a + imm) | 0, out ?? 0);
+          else if (op === 0x12 && out !== null) { newLoad = rt; newValue = out; }
+          break;
+        }
         default: throw new NativeFault(`unsupported instruction ${hex(w)} at ${hex(pc)}`);
       }
       // the previous instruction's load lands now, unless this instruction wrote the same register

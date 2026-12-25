@@ -72,7 +72,8 @@ Zone world renderers: water (flag 8), depth cue (0x20, and 0x200000 while g[149]
 Every camera mode on the disc ported, with the follow modes 6, 7, 9 the gates start and the paths' events (section
 "Zones and the game camera", "The other camera modes"; `gamecamera.ts`, checked on every level by `test/camera.ts`).
 The camera's look states (800237F8) ported 2026-12-24 (section "The look states").
-Next: the last zone renderer (DirnD, 80045C18).
+The last zone renderer, the ground Crash raises while he digs (DirnD, 80045C18; levels 15 and 24), ported 2026-12-24
+(section "Zone render flags", "Raised ground"; `ground.ts`, `test/ground.ts`).
 Zone activation ported and the eel's electric water shows (2026-12-24; sections "Zone activation" and "Zone render
 flags"): fruit left over from broken crates is gone after a death, and level 0F has its lightning.
 Collision codes 29-38 send their camera messages (2026-12-20; section "World collision", "Camera trigger cells").
@@ -1548,6 +1549,15 @@ polygons wholly off the screen (800424A8-800424E0).
   warp room (02), where the camera circles close to the walls, the wall behind it covered up to 93% of the picture. In
   0C 11 1E 1F the picture changes by 1% at most.
 
+- **Depth ranges** (2026-12-24, not in the game; `worldview.ts` render). The sky is a dome around the camera, nearer
+  than far scenery (in 16 it runs through depths of some 6500 to 8500). The engine used to draw it and what goes under
+  the lists' gaps with real depths and clear the depth buffer after each. Now the buffer is cleared once a frame and
+  each has its own part of the range (`gl.depthRange`: sky 0.75-1, under the gaps 0.5-0.75, everything else 0-0.5). The
+  user saw the far building behind the pause menu of 16 flicker (zone 28) and the mouths of the stone faces (FiFaC, model
+  Fa1f). Leaving the clears out gave the user's picture exactly, and took the glow out of the mouths in zones 04, 22 and
+  36. What made the clears fail on the user's screen was not found: 22 s of pausing and unpausing with them showed no
+  fault here. The mouth itself has no holes and no polygons in one plane.
+
 ## Zone render flags (checked 2026-12-17 in Ghidra headless; `engine/src/gamecamera.ts` renderSettings, `worldview.ts`)
 
 FUN_80020A24, called by camera_setup_matrices (80017BC4) every frame, fills the render struct 80062A18 that
@@ -1569,10 +1579,10 @@ handlers of an earlier one):
 | 0x100 | a50 = 8006CC38 << 4, a54 = 8006CC3C, ac0 = g[136] << 4, ac4 = g[137], light points from 8006CD50 / 8006CC48 (the latter only while 8006CC4C >> 8 ≠ 0) | 80042C70 / 80042420 / 80042698 / 80042E84 / 80042F08 | 02 1C | yes (2026-12-20) |
 | 0x8000 | ac0 = g[136] << 4, ac4 = g[137] | 80044980 / default / default / 800449B0 / 80044A04 | 02 | yes |
 | 0x8 | prop 0x1B8: a48 = p0, a4c = p1; ac0 = g[136] | 8004299C / 80042AB8 / 80042B7C / 80042B44 / 80042C2C | 02 0A 0D 1E 23 | yes |
-| 0x20 | prop 0x1DE: ab4 = p0, ab8 = p1, abc = p2; AE4 = 8, AE0 = 0xC | 8004399C / default / default / 800439D4 / 80043A84 | 07 16 | yes (not AE0/AE4) |
+| 0x20 | prop 0x1DE: ab4 = p0, ab8 = p1, abc = p2; AE4 = 8, AE0 = 0xC | 8004399C / default / default / 800439D4 / 80043A84 | 07 16 | yes |
 | 0x200000 | g[149] (8006CDC4) == 0: as 0x20; else a54 = g[149] | 8004599C / default / default / 800459A8 / 80045AB4 | 0F | yes (2026-12-24) |
 | 0x40 | | 80043D54 / default / default / 80043D84 / 80043EA0 | 12 1A | yes (2026-12-20) |
-| g_updateMask 0x1000000 | "DirnD" | 80045C18 / 80045D88 / 80045F40 / default emits | | no |
+| g_updateMask 0x1000000 | "DirnD", g[144], Crash's x and z | 80045C18 / 80045D88 / 80045F40 / default emits | 15 24 | yes (2026-12-24) |
 
 (0x20000, in 15 17 18 19 1B 20 21 24, is the channel of the collision code, not a renderer.) g[136] / g[137] /
 g[149] are the GOOL globals 8006CB70 + 4·i; g[136] is set by the sewer script SeweC (0 or 0x8080). Without flags the
@@ -1605,7 +1615,42 @@ abc (start). Emitters 800439D4 / 80043A84: for each vertex, d = SZ − start; if
 vertex colour, DPCS (0x780010, sf = 1): colour + (far − colour)·IR0 / 4096, held to 0-255 (IR0 is a 16-bit register:
 past 0x7FFF it wraps negative and the colour brightens again). If all three colours end at 0 the triangle is drawn as
 a flat black POLY_F3 (0x20000000) instead (see-through texels filled; the engine keeps the texture). On the disc
-0x1DE is [0, 1, 18000] in 07 and [0, 1, 8000] in 0F: black from depth 8000 / 18000, fully black 2048 further.
+0x1DE is [0, 1, 18000] in 07 and [0, 1, 8000] in 0F and 16: black from depth 8000 / 18000, fully black 2048 further.
+
+**Objects fade with the world** (2026-12-24, from the disassembly; `objmesh.ts` depthFade, `gamecamera.ts`
+objectSettings, `test/fade.ts`). FUN_80020A24 starts every frame with the default draw kinds 3 for models (80062AE4) and
+4 for sprites (80062AE0) (80020A78-80020A98); under flag 0x20 (800214D8-8002153C), and under 0x200000 while g[149] is 0
+(80021628-8002168C), it sets 8 and 12. Objects whose obj+0x120 is 0 or 1 take those; one that names its kind (3, 4 ...)
+does not fade. Kinds 8 (80044468) and 12 (800444E0) build the matrices of 3 and 4, then: d = TRZ − 80062ABC; if d >= 0
+the flash amount (record +0x40, a sprite's +0x20) += d << 80062AB8, 4096 at most, and the flash colour is replaced by the
+word at 80062AB8, which is the shift, not the colour (a slip of the game's; 1 & 0xFF0 = black, as the zones' own colour
+is). Kind 15 (800447DC, lit models) adds the amount but keeps the object's colour. The depth is the object's place, so
+an object darkens as a whole. Before, fruit, crates, enemies and the gate stayed bright over platforms already black.
+The engine takes the depth from the camera in use, so the orbit and free cameras fade objects as they do the world.
+
+**Raised ground (g_updateMask 0x1000000; 2026-12-24, `engine/src/ground.ts`).** The mound that shows where Crash is while
+he digs. Until then nothing was drawn for him there. His script (WilnC) sets the bit in g[4] in state 116 (digging in),
+keeps it in 117 (moving) and 118 (spinning), and clears it in 119 (coming out); on the way it steps g[144] (8006CDB0),
+the frame: 0 to 7 going in (a crater, then a heap), 7 while he moves, 3 to 6 coming out. He digs with square, standing or
+walking, on ground with status bits 0x4000001 (levels 0x15 and 0x24 only).
+- FUN_80020A24 (80021710-800217E4), at the camera step, so with Crash's place of the frame before: 80062AA4 / AA8 = his x
+  and z − the camera's, >> 8 (every frame, 80020AA8-80020B1C); FUN_8002FC78(DirnD, g[144] >> 8, 0 / 1) = the entry's items
+  1 + 2·frame (heights) and 2 + 2·frame (shades), past a 3-byte header: 16 × 16 bytes each. These handlers replace
+  whatever the zone's flags asked for.
+- Setup 80045C18: far colour black; the maps' corner = Crash + 512 on both axes. A cell is 64 units: column (corner z −
+  z) >> 6, row (corner x − x) >> 6.
+- Triangles 80045D88 / quads 80045F40: a polygon with a vertex marked by word bit 18, and one of its first three within
+  the 1024 units on each axis, goes to 800461E0 (a quad as B C D, then A B C); the others to the default handlers. On the
+  disc the marked ground is tiles of 512 units, so eighths of a side fall on the cells.
+- 800461E0: 45 points, eighths along the two sides; place, colour and texture place go in eighths, the cell in whole
+  steps (difference >> 3). Off the maps, or height 255 (a hole): no point. Else y += height (the low bit lost), colour =
+  DCPL with IR1-3 = shade × 32 (128 = as it is). IR0 is what the RTPS before left: libgte's InitGeom values (8004EC84:
+  DQA −4194, DQB 0x1400000) are never changed, so with H = 288 it darkens past depth 3775. Triangles by the strip table
+  8005C6D0, in the slot of their depth − 5; then the flat polygon itself, 40 slots further back (80046870).
+- The engine builds the same points each frame and draws them over the flat ground with a small depth offset.
+  `test/ground.ts` runs 800461E0 itself (the R3000 core with the two GTE instructions it uses) beside the port on every
+  marked polygon of both levels and all nine frames: 448,928 points, none differ on the screen, in depth, colour or
+  texture place.
 
 **Tint (0x8000).** Setup 80044980: far colour from g[136] << 4 as above, scratch 532 = g[137]. Emitters 800449B0 /
 80044A04: vertices with word bit 19 set get DPCS with IR0 = g[137].
@@ -1962,8 +2007,8 @@ none for theirs), but the transform setup decides the space: 800443EC (kind 2), 
 camera rotation, and 80043110's camera-relative translation: the sprite faces the screen, turned only by its own
 rotation. 80044558 (6, 13) and 800446F0 (11, 14) do the same in screen space (as models). The others multiply the
 camera's matrix by the object's (a sprite in the world's axes). 800444E0, and 80044468 / 800447DC for models, also add
-a depth fade to the flash amount (TRZ less 16(v1), << 8(v1), held to 4096) toward the colour 4(v1): **not ported**
-(counted; no level used it in the tests).
+a depth fade to the flash amount (TRZ less 16(v1), << 8(v1), held to 4096) toward the colour 4(v1): "Objects fade with
+the world" under "Depth cue" above.
 
 **Kind 5, a sprite of pieces.** Record: u8 5, u8 0, u16 frames, TPAG EID, u32 pieces, then frames × pieces × 0x18:
 colour word, texture record, s16 x0, y0, x1, y1. The draw record (0xC words: [2] 8005B770 = 8003DD0C, [3] 8005B71C =
@@ -2190,7 +2235,8 @@ MoveImage). The picture then sits under everything else.
 - **3C:** bwrnD, 512 × 8 × 32 frames, full screen: an anti-piracy warning. TitOC state 5 opens it and shows it for
   150 frames (X / Start after 60). Only subtype 24 starts in state 5, and no script spawns subtype 24, so the NTSC-U
   title never shows it.
-- **15, 24:** DirnD, 19 frames of 16 × 16 raw; no script opens it (the zone renderer DirnD, 80045C18, not ported).
+- **15, 24:** DirnD, 19 frames of 16 × 16 raw; no script opens it: they are the raised ground's maps (section "Zone
+  render flags").
 
 **Engine.** `StreamPool` keeps the pool, the records and the buffers in the runtime's RAM and decodes as the game
 does. The engine has no VRAM: a draw writes into the bytes of the texture page the sprite record names, at the
