@@ -1,5 +1,6 @@
 import { AudioOutput } from "./audio/output.ts";
 import { disassembleLevel, type EntrySource, type Listing } from "./gool/disasm.ts";
+import { jetpackChoice, jetpackFollow } from "./jetpack.ts";
 import { LEVEL_NAMES } from "./levels.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
 import { Trig } from "./trig.ts";
@@ -152,6 +153,7 @@ function showWorld(nsf: Nsf, nsd: Uint8Array, carry: LevelCarry | null): string 
   if (!view) {
     view = new WorldView($<HTMLCanvasElement>("view"));
     view.objectsShown = $<HTMLInputElement>("objects").checked;
+    jetpackFollow($<HTMLSelectElement>("jetpack"), view);
     view.onModeChange = () => {
       cameraChoice = view!.cameraMode;
       setCamera(cameraChoice);
@@ -391,6 +393,7 @@ setInterval(() => {
 $<HTMLInputElement>("effects").addEventListener("change", (e) => {
   if (view) view.effects = (e.target as HTMLInputElement).checked;
 });
+jetpackChoice($<HTMLSelectElement>("jetpack"), () => view);
 // the objects the GOOL runtime draws (models; needs the program file)
 $<HTMLInputElement>("objects").addEventListener("change", (e) => {
   if (view) view.objectsShown = (e.target as HTMLInputElement).checked;

@@ -301,7 +301,8 @@ export class Sequencer {
     let status = d[t.pos];
     if (status & 0x80) t.pos++;
     else status = t.status;
-    if (status < 0xf0) t.status = status;
+    // running status holds for every event, the meta ones too (event reader 80055C58, slot +0x16)
+    t.status = status;
     const channel = status & 15;
     const ch = t.channels[channel];
     const byte = () => (t.pos < d.length ? d[t.pos++] : 0);
@@ -342,11 +343,11 @@ export class Sequencer {
       }
       default:
         if (status === 0xff) {
-          const type = byte();
-          const len = byte();
-          if (type === 0x2f) return this.end(t, s);
-          if (type === 0x51 && len === 3) t.tempo = (byte() << 16) | (byte() << 8) | byte();
-          else t.pos += len;
+          // a SEP's meta events have no length byte, unlike a MIDI file's: the type, then 0x2F ends the sequence and
+          // any other one is a tempo of three bytes (80054030). So0iM, the jetpack levels' music, has one before
+          // its loop: read with a length, the reader lost its place and the notes on held for over a minute
+          if (byte() === 0x2f) return this.end(t, s);
+          t.tempo = (byte() << 16) | (byte() << 8) | byte();
         } else if (status === 0xf0 || status === 0xf7) {
           // system exclusive: skip to the end mark
           while (t.pos < d.length && d[t.pos++] !== 0xf7);

@@ -9,7 +9,10 @@
 // The SPU's key status (SpuGetAllKeysStatus, which the game reads once a frame) is worked out here rather than asked
 // of the audio side: a voice reports 3 (keyed on, envelope off) once its sample has played up to the block flagged as
 // the end without a repeat, which is how the SPU itself stops. Each game frame counts as 1/30 s of SPU time (1470
-// samples at 44100 Hz), as the engine runs game frames.
+// samples at 44100 Hz), as the engine runs game frames; the frame a sound starts in counts nothing, as frame_end
+// updates the sound (80016790) before it waits for the frame to pass. The page can fall behind and run a few game
+// frames at once, so the audio side may still be playing the last of a sample that is over here: it gets an "end", not
+// a key-off, and plays that out.
 //
 // Sounds can come from ADIO entries (kept in SPU memory while the level is open: entry_ref_resolve gives their SPU
 // address, tagged 0xC0000002) or from SDIO entries (one per chunk of type 5), which the game streams in: it finds or
@@ -108,6 +111,8 @@ interface SpuVoice {
   on: boolean;
   /** Samples played since the key-on, and how many the sample has up to its end (Infinity: it repeats). */
   played: number;
+  /** Keyed on by a script since the last sound_update: no time has passed for it yet. */
+  fresh: boolean;
   length: number;
 }
 
@@ -151,7 +156,7 @@ export class GameSound {
   private voices: Voice[] = Array.from({ length: VOICES }, blank);
   private readonly template = blank();
   private readonly spu: SpuVoice[] = Array.from({ length: VOICES }, () => ({
-    eid: 0, left: 0, right: 0, pitch: 0, on: false, played: 0, length: 0,
+    eid: 0, left: 0, right: 0, pitch: 0, on: false, played: 0, fresh: false, length: 0,
   }));
   /** Sample lengths by EID, and which samples are streamed (SDIO). */
   private readonly lengths = new Map<number, number>();
@@ -295,7 +300,10 @@ export class GameSound {
     } else [hw.left, hw.right] = this.pan(s.view, s.volume);
     hw.pitch = this.pitchRegister(s.pitch);
     hw.eid = address > 0 ? address : 0;
-    if (!(s.flags & 0x8010)) this.keyOn(v);
+    if (!(s.flags & 0x8010)) {
+      this.keyOn(v);
+      hw.fresh = true;
+    }
     s.handle = ++this.handles;
     s.flags |= 8;
     this.started++;
@@ -371,8 +379,10 @@ export class GameSound {
   private keyOn(v: number): void {
     const hw = this.spu[v];
     const s = this.voices[v];
+    if (this.over(v)) this.post({ t: "end", voice: v });
     hw.on = true;
     hw.played = 0;
+    hw.fresh = false;
     hw.length = this.lengths.get(hw.eid) ?? 0;
     this.post({
       t: "keyOn", voice: v, eid: hw.eid, pitch: hw.pitch, left: hw.left, right: hw.right, reverb: (s.flags & 0x400) !== 0,
@@ -381,8 +391,14 @@ export class GameSound {
   }
 
   private keyOff(v: number): void {
+    this.post({ t: this.over(v) ? "end" : "keyOff", voice: v });
     this.spu[v].on = false;
-    this.post({ t: "keyOff", voice: v });
+  }
+
+  /** The voice's sample has played to its end, as the game counts it. */
+  private over(v: number): boolean {
+    const hw = this.spu[v];
+    return hw.on && hw.played >= hw.length;
   }
 
   private sendVolume(v: number): void {
@@ -540,6 +556,10 @@ export class GameSound {
   private keyStatus(): number[] {
     return this.spu.map((hw) => {
       if (!hw.on) return 0;
+      if (hw.fresh) {
+        hw.fresh = false;
+        return 1;
+      }
       hw.played += (FRAME_SAMPLES * Math.min(hw.pitch, 0x4000)) / 0x1000;
       return hw.played >= hw.length ? 3 : 1;
     });

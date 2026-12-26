@@ -22,7 +22,9 @@ export type AudioMessage =
   /** The reverb: a preset of REVERB_PRESETS and its depth, or off. */
   | { t: "reverb"; preset: string | null; depth: number }
   | { t: "set"; voice: number; left?: number; right?: number; pitch?: number }
-  | { t: "keyOff"; voice: number };
+  | { t: "keyOff"; voice: number }
+  /** The game counts the voice's sample as played to its end: what is left of it plays out, off the voice. */
+  | { t: "end"; voice: number };
 
 /** Message from the audio side: the tags of sound effects that have gone quiet. */
 export interface AudioStatus {
@@ -53,6 +55,7 @@ export class AudioHost {
         this.music?.close();
         this.music = null;
         for (let v = 0; v < VOICES; v++) spu.keyOff(v);
+        spu.dropEnds();
         break;
       case "music": {
         this.music?.close();
@@ -103,6 +106,9 @@ export class AudioHost {
         break;
       case "keyOff":
         spu.keyOff(m.voice);
+        break;
+      case "end":
+        spu.playOut(m.voice);
         break;
     }
   }

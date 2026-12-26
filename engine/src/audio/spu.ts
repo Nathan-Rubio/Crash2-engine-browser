@@ -351,6 +351,8 @@ export class Spu {
   /** 0x3FFF = full. */
   masterLeft = 0x3fff;
   masterRight = 0x3fff;
+  /** Samples nearly at their end, off their voices (`playOut`). */
+  private ends: Voice[] = [];
   private reverb: Reverb | null = null;
   private revL = new Float32Array(0);
   private revR = new Float32Array(0);
@@ -376,6 +378,27 @@ export class Spu {
     this.voices[v].keyOff();
   }
 
+  /**
+   * Frees a voice whose sample is as good as over, and plays the rest of it beside the voices. The hardware has no such
+   * thing: there the game sees a voice as free only once it is silent, while here its count can run a little ahead.
+   */
+  playOut(v: number): void {
+    const voice = this.voices[v];
+    if (!voice.playing) return;
+    this.ends.push(voice);
+    this.voices[v] = new Voice();
+  }
+
+  /** Whether anything still sounds (without the reverb). */
+  get sounding(): boolean {
+    return this.ends.some((v) => v.playing) || this.voices.some((v) => v.playing);
+  }
+
+  /** Stops what `playOut` still plays. */
+  dropEnds(): void {
+    this.ends = [];
+  }
+
   /** Changes a playing voice's volumes and/or pitch. */
   set(v: number, s: { left?: number; right?: number; pitch?: number; reverb?: boolean }): void {
     const voice = this.voices[v];
@@ -394,6 +417,10 @@ export class Spu {
     revL.fill(0, 0, n);
     revR.fill(0, 0, n);
     for (const v of this.voices) v.mix(outL, outR, revL, revR, n);
+    if (this.ends.length) {
+      for (const v of this.ends) v.mix(outL, outR, revL, revR, n);
+      this.ends = this.ends.filter((v) => v.playing);
+    }
     if (this.reverb) {
       for (let i = 0; i < n; i++) {
         const [l, r] = this.reverb.step(clamp16(revL[i] * 0x8000), clamp16(revR[i] * 0x8000));

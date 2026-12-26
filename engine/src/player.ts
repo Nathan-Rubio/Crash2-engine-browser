@@ -61,6 +61,36 @@ export class Player {
     return this.obj !== 0 && this.rt.ram.r32(G.player) === this.obj && this.rt.ram.r32(this.obj + 4) === 3;
   }
 
+  /** The jetpack's up and down (jetpack.ts): true direct, false the original's; null leaves the game's option alone. */
+  private direct: boolean | null = null;
+
+  get jetpackDirect(): boolean | null {
+    return this.direct;
+  }
+
+  set jetpackDirect(on: boolean | null) {
+    this.direct = on;
+    this.writeJetpack();
+  }
+
+  /** The game's option word g[32] (8006CBF0): bit 0 = "PAD: DIRECT". */
+  private writeJetpack(): void {
+    const ram = this.rt.ram;
+    if (this.direct !== null) ram.w32(0x8006cbf0 | 0, (ram.r32(0x8006cbf0 | 0) & ~1) | (this.direct ? 1 : 0));
+  }
+
+  /**
+   * After a frame: a change made while the game is paused is the player's, in the pause menu's Options, and becomes the
+   * setting; any other (a new game clears the word, a loaded save brings its own) gives way to the setting.
+   */
+  private followJetpack(): void {
+    if (this.direct === null) return;
+    const now = (this.rt.ram.r32(0x8006cbf0 | 0) & 1) !== 0;
+    if (now === this.direct) return;
+    if (this.rt.paused) this.direct = now;
+    else this.writeJetpack();
+  }
+
   /**
    * A fresh runtime. With the game camera: the camera starts again on the level's spawn record, and its path's spawn
    * lists bring the entities (camera_set_path 800200A8 → entity_spawn_queue_run 8001A23C), Crash among them when the
@@ -71,6 +101,7 @@ export class Player {
     const rt = new GoolRuntime(this.nsf, this.nsd, this.exe, this.carry ?? undefined, this.audio, this.card);
     const ram = rt.ram;
     this.rt = rt;
+    this.writeJetpack();
     this.queue = new SpawnQueue(rt);
     this.obj = 0;
     this.zones.clear();
@@ -260,6 +291,7 @@ export class Player {
     }
     rt.physics.setPad(held);
     rt.frame();
+    this.followJetpack();
     if (this.camera) this.camera.clockStep = rt.clockStep;
   }
 

@@ -2096,7 +2096,8 @@ follow on / off, 10 / 11 voice modes, 12 priority, 13 the next sample (no operan
 started; op bit 31 stop, 30 stop when the fades end, 29 fade to the value.
 
 **Release** FUN_80032808 (an object removed, from FUN_80019BBC): fade frames 60, control(handle, stop after the fades,
-volume 0), then object 0 and priority 0.
+volume 0), then object 0 and priority 0. The op is 0x40000000 without 0x20000000, so the volume goes to 0 at once, with
+no fade: a box's break sound (brk0A, about 20 frames) stops with the box, 14 frames in. That is the game's own doing.
 
 **Panning** 8003264C: the camera-space place (FUN_8001EC2C(p, out, 1): matrix 800607D4 and position 8006083C, copies of
 80060774 and g_cameraPos but in zones with flag 0x1000; out x<<8, −y<<8, z<<8); x = p.x/32, z = (p.z − 0x4B000)/32,
@@ -2124,6 +2125,39 @@ counts are unchanged but one: 0F draws 56 fewer sprites in 300 frames, as LighC'
 its thunder still plays and now hears −1 when it ended. In the browser (0A) the music plays, the pause fades it to
 silence and unpausing brings it back. Command 6 checked by calling it in Node on 0A. Not compared with the real game:
 how it sounds, the panning against hardware, the streamed sounds' delay.
+
+**A SEP's meta events have no length byte** (2026-12-25). libsnd's event reader 80055C58 reads FF, the type, and for
+anything but 2F (the end) calls 80054030, which takes three bytes as the tempo; the running status (slot +0x16) covers
+FF too. Only two tunes have tempo changes: So0iM (levels 12 and 1A, three) and So01M (the title, one). The sequencer read
+a length as in a MIDI file, skipped five bytes too many in So0iM and lost its place: almost no new notes for about 75 s
+and those on held, the "frozen" music of Rock It. `engine/test/music.ts` reads every sequence to its end mark and plays
+each 12 minutes: 33 entries, 57 sequences, at most 0.7 s without a new note.
+
+**Sounds cut off before their end** (2026-12-25, fixed). frame_end calls sound_update (80016790) before it waits for the
+drawing, so a sound started in a frame has hardly played when its voice's status is first read. The engine counted that
+frame as played, and a key-off then cut every effect one frame early (a click at the end of the spin, spn0A and !sp0A),
+or up to three when the page runs several game frames at once to catch up. Now the first update counts nothing, and a
+sample that is over by the count gets an "end" message: `Spu.playOut` plays what is left of it beside the voices.
+`engine/test/soundends.ts` checks it with one, two and three game frames at a time.
+
+**Level 12 and 1A have six effect voices** (0x12-0x17) and the space scenes fill them: the wind SBLEA and the engine JstTA
+(priority 255; an engine sound told to stop keeps its voice while any earlier voice still fades, as 80033C18 skips the
+stop), SGuTA 200, the spin 160, !sp0A 144. A box's 160 is refused when all six are above it, and half the time when the
+quietest of its equals is louder than 0x7FF (800328D4). In 16 simulated flights (7000 frames each) all 25 boxes broken
+were heard; one con0A was refused. The limit is the original's, kept as it is.
+
+## Jetpack (2026-12-25; GOOL scripts; `engine/src/jetpack.ts`, `engine/test/jetpack.ts`)
+
+Levels 12, 1A and 07 have the jetpack script WiliC (WillC's states 78 on). Its up and down go through v102, set each
+frame at code 18C from bit 0 of g[32] (8006CBF0): clear 8, set -8; the movement and the choice of animation both use
+it. The bit is the game's own option, "PAD: FLIGHT" (clear, the default: up dives) or "PAD: DIRECT" (set: up climbs),
+which DispC states 14 / 15 show in the pause menu's Options only in those three levels (g[0] = 18, 26, 7) and flip with
+X. CardC keeps the whole word in a save slot (word 166); a new game clears it.
+
+**Departure from the original, asked for by the user:** the engine starts on DIRECT. The Jetpack list in play.html's menu
+and on the developer page picks one (kept in localStorage `crash2-engine.jetpack`); `Player.jetpackDirect` writes the
+bit, a change made while the game is paused (its own Options) becomes the setting, and any other change (new game,
+loaded save) gives way to it. Without a setting (the Node tests) the game's bit is left alone.
 
 ## Memory card (2026-12-20; Ghidra headless; `engine/src/gool/cardmanager.ts`, `memcard.ts` CardPort)
 

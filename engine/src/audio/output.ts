@@ -6,7 +6,7 @@ import { Sound } from "./sound.ts";
 import workletUrl from "./worklet.ts?worker&url";
 
 /** Messages that only matter while sound is playing (dropped before the worklet runs). */
-const LIVE = new Set<AudioMessage["t"]>(["keyOn", "set", "keyOff"]);
+const LIVE = new Set<AudioMessage["t"]>(["keyOn", "set", "keyOff", "end"]);
 
 export class AudioOutput {
   readonly sound: Sound;

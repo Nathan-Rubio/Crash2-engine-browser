@@ -3,6 +3,7 @@ import { AudioOutput } from "./audio/output.ts";
 import { checkGame, Disc, EXE_NAME, wantedFile } from "./disc.ts";
 import { forget, keepStored, readStored, store, storedNames } from "./gamefiles.ts";
 import type { LevelCarry } from "./gool/runtime.ts";
+import { jetpackChoice, jetpackFollow } from "./jetpack.ts";
 import { CardPort } from "./memcard.ts";
 import { loadNsf } from "./nsf.ts";
 import { CRASH2_CARD_KEY, downloadCard, insertCard, startLevel, storedCard } from "./session.ts";
@@ -27,6 +28,7 @@ let view: WorldView | null = null;
 /** The game's program and its sine table, from the stored files. */
 let program: Uint8Array | null = null;
 let trig: Trig | null = null;
+const jetpack = $<HTMLSelectElement>("jetpack");
 let playing = false;
 let request = 0;
 
@@ -110,6 +112,7 @@ async function play(id: number, carry: LevelCarry | null): Promise<void> {
     if (!view) {
       view = new WorldView(canvas);
       view.lockCamera = true;
+      jetpackFollow(jetpack, view);
       // main_loop's level switch: the view waits until the next level is in
       view.onLevelChange = (next, left) => void play(next, left);
       // for checks from the browser console during development
@@ -196,6 +199,8 @@ volume.addEventListener("input", () => {
   audio.volume = Number(volume.value) / 100;
   localStorage.setItem(VOLUME_KEY, volume.value);
 });
+
+jetpackChoice(jetpack, () => view);
 
 $("cardLoad").addEventListener("click", () => $<HTMLInputElement>("cardFile").click());
 $<HTMLInputElement>("cardFile").addEventListener("change", async (e) => {

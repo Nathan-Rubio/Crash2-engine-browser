@@ -516,6 +516,14 @@ export class WorldView {
   private layers = new Map<number, number>();
   /** Draw the objects (models) the runtime queued this frame. */
   objectsShown = true;
+  /** The jetpack's up and down (jetpack.ts), and what to do when the player changes it in the game's own Options. */
+  onJetpackChange: ((direct: boolean) => void) | null = null;
+  private direct: boolean | null = null;
+
+  set jetpackDirect(on: boolean) {
+    this.direct = on;
+    if (this.player) this.player.jetpackDirect = on;
+  }
   private start: [number, number, number] = [0, 0, 0];
   private timer = 0;
   private pending = 0;
@@ -563,6 +571,7 @@ export class WorldView {
     this.marker ??= this.upload(markerMesh());
     this.camera = level.camera;
     this.player = level.player;
+    if (this.player) this.player.jetpackDirect = this.direct;
     this.pages = this.texture(gl.TEXTURE_2D_ARRAY);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8UI, 512, 128, Math.max(1, level.pages.length));
     level.pages.forEach((page, i) => {
@@ -815,6 +824,11 @@ export class WorldView {
       if (runs) cam.update(this.player ? this.player.cameraTarget() : this.target, this.held);
       if (this.player) {
         this.player.frame(this.held, cam.zone?.eid ?? null, cam.steerYaw, cam, runs ? cam.gameMode : null);
+        const direct = this.player.jetpackDirect;
+        if (direct !== null && direct !== this.direct) {
+          this.direct = direct;
+          this.onJetpackChange?.(direct);
+        }
         this.target.splice(0, 3, ...this.player.position());
         this.gameFrame++;
         // a picture the next frames are drawn over (no background fill: the pause screen) has to be drawn
