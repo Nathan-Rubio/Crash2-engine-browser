@@ -1038,7 +1038,21 @@ fade 8006CD18 = 0x120 (a fade in) unless g_gameMode (8006CBB4) is 0x600.
 −2 it goes up by the step, and at 0 becomes −2 (unless g_updateMask has 0x400000); −2 / −1 draw full black and become
 −1. FUN_80016B08(level 0..0x100) draws a full-screen rectangle, grey from the table at 8005B500 (17 bytes, interpolated
 by the low 4 bits), subtracted from the picture (blend mode 2) or added (mode 1) with g_updateMask 0x800000. Ported in
-the runtime's frameEnd and drawn by the developer page.
+the runtime's frameEnd and drawn by `worldview.ts` drawFrameEnd.
+
+**What the fade does not cover (2026-12-26).** The ordering table starts at +24 of the frame's buffer, and the fade links
+at +8212 (80016BE4), which is its last slot, 2047, the one the emitters hold the nearest things to (text: 80018944). A
+slot draws what was linked last first, and frame_end comes after the objects, so whatever is in slot 2047 is drawn over
+the fade. The pause's black borders (FUN_80016C58, 80016D94) go there too, after the fade, so under it. The engine drew
+the fade over everything (`LAST_SLOT`, `test/credits.ts`). Objects in the world with a large offset (IntOC +400,
+CHeOC +220, WinOC +400) could have near polygons in that slot too; the engine still covers those.
+
+**The endings.** Cortex's defeat (CortC in 07) asks for level 0x29; 0x28 is the other ending. In both, WinOC state 1 is the
+credits: it rises 50 units a second, and its children (state 0, 145 lines, offset v54 = 8000, so slot 2047) end above
+the top; with none left it fades out, sets g_gameMode 0x300, g_spawnIndex 0, and asks for level 2 (from 0x29) or 0x3C
+(from 0x28). In 0x29 WinOC state 5 fades the scene to black 390 frames into the credits (g[106], then g[4] bit 0 off: no
+world), and the credits go on over black for some 3,100 frames (100 s) before the warp room opens. With the fade over
+them the game looked stuck on a black screen. Nothing in WinOC reads the pad there: the credits cannot be skipped.
 
 **Crash's deaths** (WillC, level 11): the death states play their animation, set g[106] = −0x100 (fade out) and wait
 for −1, call the routine at d77, then `cmd1` with its result and go to state 69 (the warp-in). d77 picks the record:

@@ -460,7 +460,16 @@ const slotDepth = (slot: number) => Math.max(NEAR + 1, Math.min(FAR * 0.99, slot
  */
 const slotBase = (d: ObjectDraw, h: number) => d.order + (d.text ? 0x800 - (h >> 1) : 1904);
 /** A slot as the emitters hold it (8003EBEC-8003EC64, 80018924). */
-const holdSlot = (slot: number) => Math.max(0, Math.min(2047, slot));
+const holdSlot = (slot: number) => Math.max(0, Math.min(LAST_SLOT, slot));
+/**
+ * The nearest slot. frame_end's fade and the pause's black borders go in it too (FUN_80016B08, FUN_80016C58: they link
+ * at +8212 of the frame's buffer, whose table starts at +24), after everything else, so they are drawn under what it
+ * already holds: the ending's credits (obj+0x118 = 8000) go on over the black screen.
+ */
+export const LAST_SLOT = 2047;
+
+/** The slot of a screen-space draw, all of it at SZ = H. */
+export const screenSlot = (d: ObjectDraw, h: number) => holdSlot(slotBase(d, h) - ((3 * h) >> 5));
 
 /**
  * Screen-space draws from the back to the front, as the game's ordering table puts them over each other: they lie at
@@ -469,7 +478,7 @@ const holdSlot = (slot: number) => Math.max(0, Math.min(2047, slot));
  * last one queued (see drawOrdered).
  */
 function screenOrder(draws: ObjectDraw[], h: number): ObjectDraw[] {
-  const slot = (d: ObjectDraw) => holdSlot(slotBase(d, h) - ((3 * h) >> 5));
+  const slot = (d: ObjectDraw) => screenSlot(d, h);
   return [...draws.filter((d) => !d.text), ...draws.filter((d) => d.text).reverse()].sort((a, b) => slot(a) - slot(b));
 }
 
@@ -1065,14 +1074,16 @@ export class WorldView {
   /**
    * The models and sprites of the objects the runtime drew this frame; true if Crash was among them. "solid" and
    * "blended" are the objects in the world, their see-through texels from the farthest ordering-table slot to the
-   * nearest; "screen" those in screen space.
+   * nearest; "screen" those in screen space, but for "last", those in the last slot, which the fade does not cover.
    */
-  private drawObjects(view: Float32Array, all: ObjectDraw[], what: "reflections" | "solid" | "blended" | "screen"): boolean {
+  private drawObjects(view: Float32Array, all: ObjectDraw[], what: "reflections" | "solid" | "blended" | "screen" | "last"): boolean {
     const h = this.distance();
     const reflections = what === "reflections";
     let draws: ObjectDraw[];
     if (reflections) draws = all.filter((d) => d.mirror !== null);
-    else if (what === "screen") draws = screenOrder(all.filter((d) => d.screen), h);
+    else if (what === "screen" || what === "last") {
+      draws = screenOrder(all.filter((d) => d.screen && (screenSlot(d, h) === LAST_SLOT) === (what === "last")), h);
+    }
     else {
       draws = all.filter((d) => !d.screen);
       if (what === "blended") {
@@ -1204,9 +1215,10 @@ export class WorldView {
    * is linked in front of those already in its slot, so within a slot the first one added ends on top. The order they
    * are added in: the particle fields (before the objects update), text as each object updates, then the queue of
    * models and sprites from the last one queued to the first (gool_object_render links each in front: +0x2088;
-   * object_draw_queue_flush 8003DB94 walks it), each one's polygons in its command list's order.
+   * object_draw_queue_flush 8003DB94 walks it), each one's polygons in its command list's order; and at the end of the
+   * frame the fade and the pause's borders, in the last slot (`fade` draws them).
    */
-  private drawOrdered(view: Float32Array, draws: ObjectDraw[], fields: ParticleField[]): void {
+  private drawOrdered(view: Float32Array, draws: ObjectDraw[], fields: ParticleField[], fade: () => void): void {
     const gl = this.gl;
     const u = this.uniforms;
     const added = [...draws.filter((d) => d.text), ...draws.filter((d) => !d.text).reverse()];
@@ -1232,8 +1244,8 @@ export class WorldView {
     items.sort((a, b) => a.slot - b.slot || b.part - a.part || b.k - a.k);
     const indices: number[] = [];
     const runs: { part: number; slot: number; subtracts: boolean; from: number; count: number }[] = [];
-    // a run ends where a field has to be drawn
-    const cuts = fields.map((f) => f.slot);
+    // a run ends where a field or the fade has to be drawn
+    const cuts = [...fields.map((f) => f.slot), LAST_SLOT - 1];
     for (const { slot, part, k } of items) {
       const list = parts[part].mesh.primitives!;
       const subtracts = list.subtracts[k] !== 0;
@@ -1254,13 +1266,21 @@ export class WorldView {
         gl.useProgram(this.program);
       }
     };
+    let faded = false;
+    const drawUpTo = (slot: number) => {
+      drawFields(slot);
+      if (slot < LAST_SLOT || faded) return;
+      faded = true;
+      fade();
+      gl.useProgram(this.program);
+    };
     this.orderBuffer ??= gl.createBuffer()!;
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.orderBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(indices), gl.STREAM_DRAW);
     gl.uniform1i(u.uModel, 1);
     for (const run of runs) {
-      drawFields(run.slot);
+      drawUpTo(run.slot);
       const { d, mesh, matrix } = parts[run.part];
       this.setObject(d, false);
       gl.disable(gl.DEPTH_TEST);
@@ -1283,7 +1303,7 @@ export class WorldView {
         gl.blendEquation(gl.FUNC_ADD);
       }
     }
-    drawFields(Infinity);
+    drawUpTo(Infinity);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.enable(gl.DEPTH_TEST);
@@ -1497,7 +1517,8 @@ export class WorldView {
     if (waves) this.drawWaves(zone!.worlds.map((eid) => this.worlds.get(eid)), list!, matrix);
     for (const world of shown) if (!world.sky) this.draw(world, matrix, listed, "blended");
     if (listed) under(FAR_GAPS, "blended");
-    if (ordered) this.drawOrdered(matrix, draws, fields);
+    const end = () => this.drawFrameEnd(drawn.cover, x0, y0, w, h);
+    if (ordered) this.drawOrdered(matrix, draws, fields, end);
     else {
       this.drawObjects(matrix, draws, "blended");
       this.drawObjects(matrix, draws, "screen");
@@ -1511,10 +1532,25 @@ export class WorldView {
       gl.uniform1i(u.uRenderer, 0);
       this.draw(this.marker, this.matrix(this.position.map((v, i) => v - this.target[i] / 256)));
     }
-    if (drawn.cover) {
-      // FUN_80016C58's black rectangles around the shrunk picture, over everything: in pixels of 512 x 240, of which
-      // the picture's 216 lines start at 12
-      const n = drawn.cover;
+    if (!ordered) {
+      end();
+      gl.useProgram(this.program);
+      gl.enable(gl.DEPTH_TEST);
+      this.drawObjects(matrix, draws, "last");
+    }
+    if (game && this.player && (this.player.paused || !drawn.filled || !drawn.fillsNext)) this.keepPicture(x0, y0, w, h);
+  }
+
+  /**
+   * What frame_end adds to the last slot, over the picture in the viewport given: the pause's black borders (`cover`,
+   * FUN_80016C58), then the fade. Drawn before what the objects put there (LAST_SLOT).
+   */
+  private drawFrameEnd(cover: number, x0: number, y0: number, w: number, h: number): void {
+    const gl = this.gl;
+    if (cover) {
+      // FUN_80016C58's black rectangles around the shrunk picture: in pixels of 512 x 240, of which the picture's 216
+      // lines start at 12
+      const n = cover;
       const px = (v: number) => Math.round((v / 512) * w), py = (v: number) => Math.round((Math.max(0, 228 - v) / 216) * h);
       gl.clearColor(0, 0, 0, 1);
       for (const [left, right, top] of [[512 - 25 * n, 512, 0], [0, 512, 240 - 15 * n], [0, (9 * n) >> 3, 0]]) {
@@ -1524,7 +1560,6 @@ export class WorldView {
       gl.scissor(x0, y0, w, h);
     }
     if (this.player) this.drawFade(this.player.fade);
-    if (game && this.player && (this.player.paused || !drawn.filled || !drawn.fillsNext)) this.keepPicture(x0, y0, w, h);
   }
 
   /** Counts the game frames run, to tell a frame drawn again from a new one. */
