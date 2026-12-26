@@ -18,7 +18,8 @@ The whole folder is the git repository. The root `.gitignore` keeps the game dat
 | `CRASH2_RE_NOTES.md` | reverse-engineering notes for Crash 2/3. Read it first in every session; add findings as you go |
 | `engine/` | the browser engine (TypeScript, Vite, WebGL2). Run npm commands here |
 | `tools/` | Python/Ghidra helper scripts copied from Crash 1, to adapt per game |
-| `.github/workflows/pages.yml` | builds `engine/` and publishes it on GitHub Pages; manual only (run it from the Actions tab) until Crash 2 is ready to publish |
+| `README.md` | the public front page of the repository, for players |
+| `.github/workflows/pages.yml` | builds `engine/` and publishes it at https://nathan-rubio.github.io/Crash2-engine-browser/ on every push to `main` (public since 2026-12-26) |
 | `game/` | the user's disc images (ignored: never committed) |
 | `extracted/` | files read out of the disc images (ignored) |
 | `gool_listings/` | GOOL disassembly and decompiled listings (ignored) |

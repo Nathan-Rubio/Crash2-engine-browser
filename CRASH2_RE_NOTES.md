@@ -233,8 +233,7 @@ Later, by the user's decision (2026-12-22): the four demos that drift wait until
 ## Sources
 
 - Disc images (the user's own copies, in ignored folders, never committed): Crash 2 is in
-  `game/Crash Bandicoot 2 - Cortex Strikes Back.bin` / `.cue`. Crash 3 is still packed in
-  `C:\Users\INTEL\Downloads\Crash Bandicoot - Warped.7z`; extract it into `game/` when its turn comes. Extract the
+  `game/Crash Bandicoot 2 - Cortex Strikes Back.bin` / `.cue`. Crash 3 goes into `game/` when its turn comes. Extract the
   game's files into `extracted/`.
 - Expected executables: Crash 2 `SCUS_941.54` (checked, see below), Crash 3 `SCUS_942.44` (**unverified**).
 - Community reference for the file formats: CrashEdit (github.com/cbhacks/CrashEdit, C#), which reads and writes
