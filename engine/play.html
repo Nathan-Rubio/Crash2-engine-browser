@@ -7,7 +7,8 @@
     <link rel="stylesheet" href="/src/play.css" />
   </head>
   <body>
-    <canvas id="view" aria-label="Game"></canvas>
+    <!-- tabindex: Play gives it the keyboard before the view (which also sets it) exists -->
+    <canvas id="view" tabindex="0" aria-label="Game"></canvas>
 
     <section id="setup" class="overlay" hidden>
       <div class="card">
