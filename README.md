@@ -32,7 +32,6 @@ deletes the card, so download it first.
 
 ## Known differences from the original
 
-- Four of the title screen's demos drift away from the recorded play. This does not affect the game itself.
 - The world is drawn with a depth buffer, not in the PlayStation's own polygon order, so edges where surfaces meet or
   overlap can look a little different.
 - The game has been played through from start to end, but most of it has not been compared side by side with a real

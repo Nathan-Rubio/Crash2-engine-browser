@@ -1263,6 +1263,7 @@ export class GoolRuntime {
   frame(): void {
     const ram = this.ram;
     ram.w32(G.frameCount, Math.floor((this.clock >>> 0) / 0x22)); // gool_update_all: g_curFrame+0xC / 0x22
+    ram.w32(0x8006ccac | 0, ram.r32(G.gameTimer)); // g[79] (8001C2DC): what swings and rides by the timer (crates, platforms)
     // gool_scratchpad_setup 80019F08: dt (the previous frame's: 0x22, or what a demo recorded) clamped to 0x66
     ram.w32(SP.dt, Math.min(ram.r32(ram.r32(P.prevFrame) + 0x14) >>> 0, 0x66));
     ram.w32(SP.timer, ram.r32(G.gameTimer));
@@ -1288,11 +1289,14 @@ export class GoolRuntime {
   }
 
   /**
-   * The frame clock (g_curFrame+0xC, from g_vsyncTicks): 0x22 on each frame, or in a demo what was recorded.
-   * `clockStep` is the last frame's step, for the camera's own copy.
+   * The frame clock (g_curFrame+0xC, from g_vsyncTicks): 0x22 on each frame, or in a demo what was recorded. The
+   * camera times its blends by it.
    */
-  private clock = 0x22;
-  clockStep = 0x22;
+  clock = 0x22;
+  /** What the clock will read once the level is in: loading takes LOAD_STEP. */
+  get loadedClock(): number {
+    return this.clock + LOAD_STEP;
+  }
   private prevClock = 0; // g_prevFrame+0xC
   /** The clock when the game paused: main_loop puts it back when the pause screen has closed. */
   private pausedClock = 0;
@@ -1354,7 +1358,7 @@ export class GoolRuntime {
     for (let i = 0; i < 6; i++) ram.w32(data + 0x30 + 4 * i, ram.r32(base + 0x1074 + 4 * i));
     ram.w32(CK.override, -1);
     this.checkpointRestore(base + 0x10);
-    ram.w32(CK.restores, 0);
+    ram.w32(CK.deathsInRow, 0);
     ram.w32(0x8006cbf0 | 0, 0);
   }
 
@@ -1510,6 +1514,7 @@ export class GoolRuntime {
   private frameEnd(): void {
     const ram = this.ram;
     const mask = ram.r32(G.updateMask);
+    ram.w32(0x8006ccf0 | 0, ram.r32(0x8006ccf0 | 0) + 1); // g[96]: every frame, paused or not
     if (ram.r32(G.paused) === 0 && mask & 0x1000) ram.w32(G.gameTimer, ram.r32(G.gameTimer) + 1);
     this.frameMask = mask;
     this.undrawn = !this.demoReady || ram.r32(0x800675ac | 0) !== 0;
@@ -1547,13 +1552,13 @@ export class GoolRuntime {
     // the memory card manager's step (FUN_800345C8) while g_updateMask has 0x200000 (CardC sets it); the game also
     // adds 0x22 to g_vsyncTicks then, which nothing here reads
     if (mask & 0x200000) this.card.update();
+    ram.w32(0x8006cc1c | 0, 0x11); // g[43]: the clock since the frame began (0x11 in a demo): one tick, never a slow frame
     // the clock: a demo's recorded one (8005F374), and the frame's dt from it (FUN_80016F04: 0x11, 0x22 or 0x33, longer
     // steps as they are). The clock runs on while a level loads, so the first frame's step is long. dt counts from
     // g_prevFrame, which stays the frame from before the load while 800675AC counts the frames not drawn
     const last = this.clock;
     if (ram.r32(0x800675ac | 0) === 0) this.prevClock = last;
     this.clock = ram.r32(DEMO.mode) === 2 ? ram.r32(ram.r32(DEMO.at)) : (last + (this.demoReady ? 0x22 : LOAD_STEP)) | 0;
-    this.clockStep = (this.clock - last) | 0;
     const step = (this.clock - this.prevClock) | 0;
     ram.w32(ram.r32(P.prevFrame) + 0x14, step < 0 ? 0x22 : step < 19 ? 0x11 : step < 36 ? 0x22 : step < 53 ? 0x33 : step);
     // 800675AC counts the frames left before frame_end draws again after a level switch (2); once at 0, with

@@ -108,7 +108,7 @@ image and starts where `main` does, on level 0x3C. The title's demos play (secti
 The title sequence put right (2026-12-22; section "Stars, rain, snow, and the title's draw order"; `effects.ts`,
 `worldview.ts` drawOrdered, `test/effects.ts`): its stars, the Universal logo's seams, the Naughty Dog logo's parts. The
 same routines give the rain (0F, 1E), the snow (0E, 1D, 25) and the starry skies (02, 07, 28, 29).
-Later, by the user's decision (2026-12-22): the four demos that drift wait until the project is almost finished.
+The demos play as in the original, compared with it frame by frame in DuckStation (2026-12-26; section "Demos").
 
 ### Named so far (Crash 2, in the Ghidra project)
 
@@ -1942,8 +1942,8 @@ and others) waits for it on Crash, with zone flag 2 (g[119] = 8006CD4C), puts it
 instead of 700000). Without the bit for 3 frames it sets his status 0x1000000 and he leaves the state. In Turtle Woods
 (1E) the mud is in zones 06, 19, 32 and 33_uZ (flags 0x10001B); 0A, 0D and 23 have the same states. Ported in
 `src/gool/water.ts` (`markInWater`, run before frame_end); before, nothing set the bit and Crash ran through mud at full
-speed. `test/mud.ts` runs into 1E's first mud and out. 1E's demo stays alive with it but ends elsewhere (39072, 148384
-instead of 37768, 145000); it touches the same fruit either way, so it does not tell which is right.
+speed. `test/mud.ts` runs into 1E's first mud and out. 1E's demo, which runs through mud,
+plays exactly as the original with it (section "Demos").
 
 **Mode 10 and world renderer 0x800004: the dark levels** (zone flag 0x800004 (on the disc bit 4): levels 07, 0C, 25,
 27). FUN_80020A24 sets the object default mode 80062ACC = 10, the world renderer 80044A70 and two light points from the
@@ -2320,10 +2320,32 @@ Left alone, the title (3C, GamOC) asks for a level with g_gameMode (8006CBB4, g[
 PBAK item: +0 record count, +4 seed, +8 level, +0xC g_gameTimer, +0x10 checkpoint record (0x1060 bytes), +0x1070 clock,
 +0x1074 Crash's box (6 words), +0x108C first dt, +0x1090 the records (clock, held buttons).
 
-**Open: four demos drift** (left until the project is almost finished, by the user's decision on 2026-12-22). The recordings are real play, so they measure the engine against the game. In 1E, 12 and 09
-Crash lives to the end. In 0E, 1D, 21 and 23 he dies on the way (frames about 774, 602, 157 and 772; `DRIFTS` in the
-test). In 21 a platform (PlatC, entity 13) is not where the recorded jump expects it at about frame 150, which points to
-the timing of objects, not Crash's movement. Starting g_gameTimer a few counts earlier or later does not fix it.
+**The same as the original, frame by frame (2026-12-26).** All seven were compared with the real game in DuckStation:
+its GDB server stopped it at every pad_update (800158E0) of every demo, and the globals, the object pool (0x60 of 0x23C)
+and Crash's object were set beside ours at the same point. Crash's place, state and speeds are the same on every frame;
+the real demos themselves end with Crash's death in 09 (frame 547), 0E (1027), 12 (1036), 1E (618) and 23 (755).
+`test/demo.ts` holds the real frame counts, deaths and end positions. What was wrong:
+
+- **The four that drifted:** FUN_8002FCF8 clears 8006CC00 (deaths in a row) after the restore. The engine cleared
+  8006CB84 (g[5], restores) instead. WillC's warp-in (state 69) looks at g[5], and with 0 it made one effect more, which
+  took an object slot and random numbers; everything after that ran differently.
+- **g[79] (8006CCAC) was never set.** gool_update_all copies g_gameTimer into it each frame (8001C2DC). Crates and
+  platforms that swing or circle (BoxsC's sub @000, PlatC, RivOC) take their place from it, so in the engine they hung
+  still, in normal play too (Plant Food 21: crates 39, 40, 43, 44).
+- g[43] (8006CC1C, ticks since the frame began) is 0x11 in demos; scripts only use it to make fewer particles on slow
+  frames. g[96] (8006CCF0) counts every frame, paused or not (80016480).
+- **Camera:** its blends (8005B9C4 on, 0x155 ticks) run by the frame clock, which the recording replaces, so a blend
+  ends at once when the clock jumps. A level's first camera turn starts from the angles the level before left
+  (g_cameraRot 80060800).
+
+What still differs, and why:
+
+- Scripts that wait for the CD (0x44 cmd 3) go on some frames later in the real game: 09 frame 569 and 1D frame 1049,
+  seen in the second random numbers (8005F29C, which the recordings do not hold) and three particles of 09.
+- The loose pieces of a zone go when the camera leaves its neighbours, not when its page leaves memory (section on
+  zones): 0E frame 198, one particle.
+- Effects made during the load keep the title's g_frameCount as their start in the real game, because the demo sets the
+  clock back: 1E frame 454 and 23 frame 242, a status bit of Crash (0x1000000).
 
 ## Stars, rain, snow, and the title's draw order (2026-12-22; machine code; `engine/src/effects.ts`, `worldview.ts`, `engine/test/effects.ts`)
 

@@ -160,7 +160,11 @@ export class Player {
       const header = ram.r32(G.levelHeader);
       const record = header + 0x1dc + index * 0x18;
       const zoneEid = ram.r32(record) >>> 0;
+      // camera_set_path eases from the angles g_cameraRot (80060800) the level before left
+      if (this.carry) for (let a = 0; a < 3; a++) this.camera.rotation[a] = ram.r32((0x80060800 + 4 * a) | 0);
       if (!this.camera.start(zoneEid, ram.r32(record + 4), progress)) this.camera.restart();
+      // the load outlasts the camera's blend from the level before
+      this.camera.tick(rt.loadedClock);
       // main_loop after a reload (g_nextLevelId −2): level_restore_checkpoint (8002F6C8) of record 0
       if (this.carry?.reload) rt.checkpointRestore(0x80060958 | 0);
       const p = ram.r32(G.player);
@@ -292,7 +296,7 @@ export class Player {
     rt.physics.setPad(held);
     rt.frame();
     this.followJetpack();
-    if (this.camera) this.camera.clockStep = rt.clockStep;
+    if (!rt.paused) this.camera?.tick(rt.clock);
   }
 
   /**

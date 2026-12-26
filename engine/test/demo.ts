@@ -2,7 +2,8 @@
 //   node test/demo.ts <extracted folder> [level hex ids...]
 // Opens each one as the title does (level 3C asks for it with g_gameMode 0x600) and lets it play. Checks:
 // - the demo starts (8006CD14 = 2, the caption in g[76]) and Crash moves; no script faults
-// - Crash lives to the recording's end, unless the level is in DRIFTS
+// - it plays as in the original: the same number of frames, Crash dying at the same frame and ending at the same place
+//   (REAL, read from the running game in DuckStation)
 // - the caption then asks for the title (level 3C) with g_gameMode 0x600
 // - the title fades in again after it (8006CD18 above 0)
 // - a button on the real pad ends the demo early, the same way
@@ -34,9 +35,20 @@ const walk = (d: string) => {
   }
 };
 walk(dir);
-// The recorded buttons fit the game's exact play, so any difference in the engine ends in a death. In these levels an
-// object or enemy is not where it was in the recording (21: the moving platform PlatC at frame 150); not solved yet
-const DRIFTS = new Set(["0E", "1D", "21", "23"]);
+/**
+ * What the original does in each demo, read from its memory each frame (at pad_update 800158E0) in DuckStation: frames
+ * played, the frame g_updateMask loses the camera (Crash's death; 0 = he lives), and Crash's place (obj+0x60..0x68) and
+ * state (+0x1C) on the last frame. Five of the seven recordings end with Crash dying.
+ */
+const REAL: Record<string, { frames: number; death: number; end: [number, number, number]; state: number }> = {
+  "09": { frames: 598, death: 547, end: [-274432, 2, -108544], state: 58 },
+  "0E": { frames: 1098, death: 1027, end: [17614848, 2432955, 32868352], state: 54 },
+  "12": { frames: 1104, death: 1036, end: [8064512, -73105, 29999104], state: 91 },
+  "1D": { frames: 1119, death: 0, end: [16668360, 1710777, 32426868], state: 111 },
+  "1E": { frames: 640, death: 618, end: [9650176, -1266477, 37441536], state: 51 },
+  "21": { frames: 869, death: 0, end: [15048185, 819200, 47636228], state: 102 },
+  "23": { frames: 788, death: 755, end: [7055088, 701266, 20136880], state: 56 },
+};
 const GAME_MODE = 0x8006cbb4 | 0, DEMO = 0x8006cd14 | 0, CAPTION = 0x8006cca0 | 0;
 
 let problems = 0;
@@ -58,10 +70,9 @@ function play(hex: string, pressAt: number): void {
   const { cam, player } = open(hex, title.leaveLevel(parseInt(hex, 16), false));
   const ram = player.runtime.ram;
   const name = `${hex}${pressAt ? " (button)" : ""}`;
-  let started = -1, ended = -1, deaths = 0, firstDeath = 0, far = 0, asked: { level: number; carry: LevelCarry } | null = null;
+  let started = -1, ended = -1, death = 0, last = "", far = 0, asked: { level: number; carry: LevelCarry } | null = null;
   const from = player.position();
-  const restores = () => ram.r32(0x8006cb84 | 0) >> 8;
-  let n = 0, dead = false;
+  let n = 0;
   for (; n < 2000 && !asked; n++) {
     player.pauseCheck();
     asked = player.levelChange();
@@ -79,19 +90,22 @@ function play(hex: string, pressAt: number): void {
     if (mode === 2) {
       const p = player.position();
       far = Math.max(far, Math.hypot(p[0] - from[0], p[2] - from[2]) / 256);
-      // Crash's deaths clear g_updateMask's camera bit (so does the restore, for the demo's second frame)
-      const now = n > started + 1 && !(ram.r32(0x8006cb94 | 0) & 2) && restores() === deaths;
-      if (now && !dead) firstDeath ||= n;
-      deaths = Math.max(deaths, restores());
-      dead = now;
+      // the restore clears the camera's bit too, for the demo's second frame
+      if (n > started + 1 && !(ram.r32(0x8006cb94 | 0) & 2)) death ||= n - started + 1;
+      const crash = ram.r32(0x8006cb10 | 0);
+      last = [0x60, 0x64, 0x68, 0x1c].map((a) => ram.r32(crash + a)).join(" ");
     }
   }
   if (started < 0) bad(`${name}: the demo did not start`);
   if (!pressAt && far < 1000) bad(`${name}: Crash went only ${far | 0} units`);
-  if (firstDeath && !pressAt) {
-    if (DRIFTS.has(hex)) console.log(`  known: Crash died at frame ${firstDeath}`);
-    else bad(`${name}: Crash died at frame ${firstDeath}`);
-  } else if (DRIFTS.has(hex) && !pressAt) bad(`${name}: Crash lived; take it out of DRIFTS`);
+  if (!pressAt) {
+    const real = REAL[hex];
+    // the original was read at the start of its frames, so frame k there is what our k-1th leaves
+    const frames = ended - started + 1, end = [...real.end, real.state].join(" ");
+    if (frames !== real.frames) bad(`${name}: ${frames} frames, the original ${real.frames}`);
+    if (death !== real.death) bad(`${name}: Crash's death at frame ${death}, the original's at ${real.death}`);
+    if (last !== end) bad(`${name}: Crash ends at ${last}, the original at ${end}`);
+  }
   if (!asked) bad(`${name}: the title was not asked for in ${n} frames`);
   else if (open("3C", asked.carry).player.runtime.ram.r32(0x8006cd18 | 0) <= 0) bad(`${name}: the title does not fade in after it`);
   else if (asked.level !== 0x3c || ram.r32(GAME_MODE) !== 0x600) bad(`${name}: asked for level ${asked.level.toString(16)}, g_gameMode ${ram.r32(GAME_MODE).toString(16)}`);

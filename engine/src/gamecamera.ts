@@ -238,7 +238,16 @@ export class GameCamera {
   projection = 0x120;
   private blend = { on: false, start: 0, from: [0, 0, 0] }; // 8005B9C4 / 8005B9C8 / 8005B9D0
   private vsync = 0; // g_vsyncTicks
-  clockStep = 0x22; // the last frame's step of it (a demo plays its recorded clock)
+  private ticked = false; // whether `tick` moved it since the last update
+  /**
+   * g_vsyncTicks as frame_end leaves it (a demo's recorded clock from its first frame on). A camera placed at the top
+   * of the next frame (level_restore_checkpoint) and that frame's update read the same clock: the update starts from
+   * the angles the camera had before and blends toward Crash.
+   */
+  tick(clock: number): void {
+    this.vsync = clock;
+    this.ticked = true;
+  }
   private readonly requests: number[][] = []; // 8005BA58, at most 8
   private gateMask = 0; // 8005B9E4
   // the words 8005B9E8..8005BA10 messages 0x500-0x800 write (0x500 / 0x600 three words per index; their ranges
@@ -340,7 +349,8 @@ export class GameCamera {
    * has 0x20000), with the pad's held buttons (80069948).
    */
   update(target: number[], held = 0): void {
-    this.vsync += this.clockStep;
+    if (!this.ticked) this.vsync += 0x22; // no player, so no frame_end
+    this.ticked = false;
     // the zone flags 80062AD8, which camera_setup_matrices (FUN_80020A24) set from where the camera was last frame:
     // with 0x400 (the boss levels' openings, level 1C) the buttons 0xE0 send message 0 with 0x8000 and event 0x4300
     const flags = this.zoneFlags();
@@ -1141,7 +1151,7 @@ export class GameCamera {
     if (this.extra[8] !== 0) r[0] += (this.extra[8] * 0xe6) >> 10;
     r[0] = (r[0] + this.pitchOffset()) & 0xfff;
     if (this.blend.on) {
-      const into = this.vsync - this.blend.start;
+      const into = (this.vsync - this.blend.start) >>> 0;
       if (into < 0x155) {
         const t = Math.trunc((into * 256) / 0x155);
         r = r.map((v2, a) => lerpAngle(this.blend.from[a], v2, t));
